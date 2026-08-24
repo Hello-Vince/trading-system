@@ -1,0 +1,88 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trading-system"
+version = "0.1.0"
+description = "Reproducible daily-market-data trading research service"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "alembic>=1.16,<2",
+  "alpaca-py>=0.44,<1",
+  "asyncpg>=0.31,<1",
+  "boto3>=1.40,<2",
+  "email-validator>=2.2,<3",
+  "fastapi>=0.141,<0.142",
+  "numpy>=2.5,<3",
+  "polars>=1.43,<2",
+  "pwdlib[argon2]>=0.2,<1",
+  "pyarrow>=25,<26",
+  "pydantic>=2.13,<3",
+  "pydantic-settings>=2.10,<3",
+  "pyjwt>=2.10,<3",
+  "python-multipart>=0.0.20,<1",
+  "sentry-sdk[fastapi]>=2.35,<3",
+  "sqlalchemy>=2.0.43,<3",
+  "structlog>=25.4,<26",
+  "temporalio>=1.31,<2",
+  "uvicorn[standard]>=0.35,<1",
+]
+
+[dependency-groups]
+dev = [
+  "httpx>=0.28,<1",
+  "mypy>=1.17,<2",
+  "pytest>=8.4,<9",
+  "pytest-asyncio>=1.1,<2",
+  "pytest-cov>=6.2,<8",
+  "ruff>=0.12,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trading_system"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "PERF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+packages = ["trading_system"]
+
+[[tool.mypy.overrides]]
+module = ["alpaca.*", "boto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --strict-config --cov=trading_system.domain --cov=trading_system.infrastructure.security --cov=trading_system.api.schemas --cov=trading_system.application.artifacts --cov-branch --cov-report=term-missing --cov-fail-under=80"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+  "integration: tests requiring local infrastructure",
+  "alpaca: opt-in tests requiring Alpaca credentials and network",
+]
+
+[tool.coverage.run]
+source = ["trading_system"]
+omit = ["src/trading_system/worker/run.py"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "if __name__ == .__main__.:",
+  "raise NotImplementedError",
+]
