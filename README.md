@@ -31,6 +31,9 @@ idea:
    turnover, exposure, trade count, and ending equity.
 8. **Artifact delivery** — stores and serves the summary, manifest, equity curve,
    positions, and trades for completed backtests.
+9. **SMA experiments** — ranks a reproducible SPY moving-average parameter grid
+   on a training window, freezes the winner, and evaluates only that configuration
+   on a separate holdout window.
 
 ## How the system works
 
@@ -304,6 +307,54 @@ Review results as research evidence, compare multiple configurations, and accoun
 for assumptions and overfitting before drawing conclusions. No step in this
 workflow sends an order to a brokerage account.
 
+## Run a SPY SMA experiment
+
+An experiment evaluates every pair in the Cartesian product of `short_windows`
+and `long_windows`. Every pair must have a short window smaller than its long
+window, and the grid may contain at most 100 candidates. The dataset must contain
+enough SPY sessions before both scoring windows to warm up the largest long
+window.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/experiments \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-sma-experiment-v1' \
+  -d '{
+    "dataset_id":"<dataset-id>",
+    "strategy":"sma_trend_v1",
+    "symbol":"SPY",
+    "parameter_grid":{
+      "short_windows":[20,50,100],
+      "long_windows":[150,200,250]
+    },
+    "training_window":{
+      "start_date":"2012-01-01",
+      "end_date":"2018-12-31"
+    },
+    "test_window":{
+      "start_date":"2019-01-01",
+      "end_date":"2025-12-31"
+    },
+    "initial_cash":100000,
+    "commission_bps":0,
+    "slippage_bps":5
+  }'
+```
+
+Poll the returned job as for a dataset or backtest, then retrieve the experiment:
+
+```bash
+curl http://localhost:8000/api/v1/experiments/<experiment-id> \
+  -H 'Authorization: Bearer <access-token>'
+```
+
+All candidates remain available through their `training_backtest_id`. Candidates
+are ranked by training Sharpe ratio, then smaller drawdown magnitude, lower
+turnover, and lower window values. Only the frozen winner has a
+`test_backtest_id`; holdout results never participate in ranking. Experiment
+artifacts are `summary.json`, `candidates.parquet`, and `manifest.json`.
+
 ## Stop or reset the local environment
 
 Stop the services while preserving PostgreSQL and MinIO data:
@@ -364,6 +415,10 @@ run `./scripts/smoke-alpaca.sh` for the opt-in provider-to-artifact smoke test.
 - There is no leverage, short selling, tax model, or explicit dividend cash
   ledger.
 - Buy-and-hold uses the same eligible start date and execution-cost model.
+- Experiment windows reset strategy and benchmark cash at their first scoring
+  session while using earlier sessions only for indicator warmup.
+- Experiments rank candidates without declaring a strategy deployable or suitable
+  for live trading.
 - Live trading, paper trading, brokerage connectivity, scheduling, intraday data,
   portfolio management, and HFT are outside the current scope.
 

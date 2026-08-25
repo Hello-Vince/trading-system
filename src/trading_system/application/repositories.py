@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import func, select, update
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from trading_system.infrastructure.models import (
     Backtest,
     Dataset,
+    Experiment,
     Job,
     RefreshToken,
     User,
@@ -228,6 +229,75 @@ async def create_backtest_and_job(
     session.add_all([backtest, job])
     await session.flush()
     return backtest, job, True
+
+
+async def create_experiment_and_job(
+    session: AsyncSession,
+    *,
+    owner_id: uuid.UUID,
+    dataset: Dataset,
+    strategy_name: str,
+    parameter_grid: dict[str, Any],
+    training_start: date,
+    training_end: date,
+    test_start: date,
+    test_end: date,
+    selection_metric: str,
+    configuration: dict[str, Any],
+    payload: dict[str, Any],
+    idempotency_key: str | None,
+) -> tuple[Experiment, Job, bool]:
+    digest = request_digest(payload)
+    existing_job = await find_idempotent_job(
+        session,
+        owner_id=owner_id,
+        kind="experiment",
+        idempotency_key=idempotency_key,
+    )
+    if existing_job:
+        if existing_job.request_hash != digest:
+            raise ValueError("idempotency key already used with a different payload")
+        experiment = await session.get(Experiment, existing_job.resource_id)
+        if experiment is None:
+            raise RuntimeError("idempotent experiment resource is missing")
+        return experiment, existing_job, False
+
+    experiment = Experiment(
+        id=uuid.uuid4(),
+        owner_id=owner_id,
+        dataset_id=dataset.id,
+        state="pending",
+        strategy_name=strategy_name,
+        parameter_grid=parameter_grid,
+        training_start=training_start,
+        training_end=training_end,
+        test_start=test_start,
+        test_end=test_end,
+        selection_metric=selection_metric,
+        configuration=configuration,
+        summary=None,
+        object_prefix=None,
+        winner_training_backtest_id=None,
+        winner_test_backtest_id=None,
+    )
+    job_id = uuid.uuid4()
+    job = Job(
+        id=job_id,
+        owner_id=owner_id,
+        kind="experiment",
+        state="queued",
+        stage="queued",
+        workflow_id=f"experiment-{job_id}",
+        resource_id=experiment.id,
+        request_payload=payload,
+        request_hash=digest,
+        idempotency_key=idempotency_key,
+        error_code=None,
+        error_message=None,
+    )
+    session.add_all([experiment, job])
+    await session.flush()
+    return experiment, job, True
 
 
 async def set_job_state(

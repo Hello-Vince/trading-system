@@ -75,3 +75,43 @@ def test_reject_insufficient_data_and_bad_cash() -> None:
 def test_execution_cost_validation() -> None:
     with pytest.raises(ValueError, match="negative"):
         ProportionalExecutionModel(slippage_bps=-1)
+
+
+def test_evaluation_window_uses_prior_history_and_resets_capital() -> None:
+    bars = trending_bars()
+    result = run_backtest(
+        bars,
+        SmaTrendStrategy(short_window=3, long_window=5),
+        ProportionalExecutionModel(slippage_bps=0),
+        evaluation_start=date(2024, 1, 11),
+        evaluation_end=date(2024, 1, 16),
+    )
+    assert result.equity_curve.get_column("session_date").to_list() == [
+        date(2024, 1, day) for day in range(11, 17)
+    ]
+    first_position = result.positions.row(0, named=True)
+    assert first_position["cash"] == pytest.approx(0)
+    assert first_position["equity"] > 100_000
+    assert result.trades.row(0, named=True)["session_date"] == date(2024, 1, 11)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "message"),
+    [
+        (date(2024, 1, 10), None, "provided together"),
+        (date(2024, 1, 10), date(2024, 1, 9), "must not precede"),
+        (date(2025, 1, 1), date(2025, 1, 2), "no trading sessions"),
+        (date(2024, 1, 3), date(2024, 1, 8), "prior daily bars"),
+    ],
+)
+def test_evaluation_window_validation(
+    start: date, end: date | None, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        run_backtest(
+            trending_bars(),
+            SmaTrendStrategy(short_window=3, long_window=5),
+            ProportionalExecutionModel(),
+            evaluation_start=start,
+            evaluation_end=end,
+        )

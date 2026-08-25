@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
@@ -121,3 +121,90 @@ class BacktestResponse(StrictModel):
     metrics: dict[str, Any] | None
     artifacts: list[str]
     created_at: datetime
+
+
+class DateWindow(StrictModel):
+    start_date: date
+    end_date: date
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> DateWindow:
+        if self.end_date <= self.start_date:
+            raise ValueError("end_date must be later than start_date")
+        return self
+
+
+ShortWindow = Annotated[int, Field(ge=1, le=500)]
+LongWindow = Annotated[int, Field(ge=2, le=1000)]
+
+
+class SmaParameterGrid(StrictModel):
+    short_windows: list[ShortWindow] = Field(min_length=1)
+    long_windows: list[LongWindow] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> SmaParameterGrid:
+        self.short_windows = sorted(set(self.short_windows))
+        self.long_windows = sorted(set(self.long_windows))
+        if len(self.short_windows) * len(self.long_windows) > 100:
+            raise ValueError("parameter grid cannot exceed 100 candidates")
+        invalid = [
+            (short, long)
+            for short in self.short_windows
+            for long in self.long_windows
+            if short >= long
+        ]
+        if invalid:
+            raise ValueError("every short window must be less than every long window")
+        return self
+
+
+class ExperimentRequest(StrictModel):
+    dataset_id: uuid.UUID
+    strategy: Literal["sma_trend_v1"] = "sma_trend_v1"
+    symbol: Literal["SPY"] = "SPY"
+    parameter_grid: SmaParameterGrid
+    training_window: DateWindow
+    test_window: DateWindow
+    selection_metric: Literal["sharpe"] = "sharpe"
+    initial_cash: float = Field(default=100_000, gt=0)
+    commission_bps: float = Field(default=0, ge=0, le=1000)
+    slippage_bps: float = Field(default=5, ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> ExperimentRequest:
+        if self.training_window.end_date >= self.test_window.start_date:
+            raise ValueError("training and test windows must not overlap")
+        return self
+
+
+class ExperimentCandidateResponse(StrictModel):
+    parameters: dict[str, Any]
+    training_rank: int | None
+    selected: bool
+    training_backtest_id: uuid.UUID
+    training_metrics: dict[str, Any] | None
+    test_backtest_id: uuid.UUID | None
+    test_metrics: dict[str, Any] | None
+
+
+class ExperimentResponse(StrictModel):
+    id: uuid.UUID
+    dataset_id: uuid.UUID
+    state: str
+    strategy: str
+    parameter_grid: dict[str, Any]
+    training_window: DateWindow
+    test_window: DateWindow
+    selection_metric: str
+    configuration: dict[str, Any]
+    candidate_count: int
+    winner_training_backtest_id: uuid.UUID | None
+    winner_test_backtest_id: uuid.UUID | None
+    summary: dict[str, Any] | None
+    artifacts: list[str]
+    created_at: datetime
+
+
+class ExperimentDetailResponse(ExperimentResponse):
+    candidates: list[ExperimentCandidateResponse]

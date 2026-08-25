@@ -141,7 +141,10 @@ replayed_backtest_response="$(curl --silent --show-error --fail \
 test "$(printf '%s' "${replayed_backtest_response}" | json_field job_id)" = "${backtest_job_id}"
 
 summary_path="$(mktemp)"
-trap 'rm -f "${summary_path}"' EXIT
+experiment_summary_path="$(mktemp)"
+experiment_candidates_path="$(mktemp)"
+experiment_manifest_path="$(mktemp)"
+trap 'rm -f "${summary_path}" "${experiment_summary_path}" "${experiment_candidates_path}" "${experiment_manifest_path}"' EXIT
 curl --silent --show-error --fail \
   -H "Authorization: Bearer ${access_token}" \
   -o "${summary_path}" \
@@ -149,3 +152,46 @@ curl --silent --show-error --fail \
 python3 -c \
   'import json, sys; data=json.load(open(sys.argv[1])); required={"total_return", "cagr", "annualized_volatility", "sharpe", "max_drawdown", "turnover", "exposure", "trade_count", "ending_equity"}; assert {"strategy", "benchmark"} <= data.keys(); assert not required-data["strategy"].keys(); assert not required-data["benchmark"].keys(); print("smoke test passed: backtest={} ending_equity={:.2f}".format(sys.argv[2], data["strategy"]["ending_equity"]))' \
   "${summary_path}" "${backtest_id}"
+
+experiment_payload="{\"dataset_id\":\"${dataset_id}\",\"strategy\":\"sma_trend_v1\",\"symbol\":\"SPY\",\"parameter_grid\":{\"short_windows\":[2,3],\"long_windows\":[4,5]},\"training_window\":{\"start_date\":\"2026-01-09\",\"end_date\":\"2026-01-13\"},\"test_window\":{\"start_date\":\"2026-01-14\",\"end_date\":\"2026-01-20\"},\"initial_cash\":100000,\"commission_bps\":0,\"slippage_bps\":5}"
+experiment_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-experiment-v1' \
+  -d "${experiment_payload}" \
+  "${api_url}/api/v1/experiments")"
+experiment_id="$(printf '%s' "${experiment_response}" | json_field resource_id)"
+experiment_job_id="$(printf '%s' "${experiment_response}" | json_field job_id)"
+poll_job "${access_token}" "${experiment_job_id}"
+replayed_experiment_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-experiment-v1' \
+  -d "${experiment_payload}" \
+  "${api_url}/api/v1/experiments")"
+test "$(printf '%s' "${replayed_experiment_response}" | json_field job_id)" = "${experiment_job_id}"
+
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${experiment_id}" \
+  -o "${experiment_summary_path}"
+python3 -c \
+  'import json, sys; data=json.load(open(sys.argv[1])); candidates=data["candidates"]; assert data["state"] == "ready"; assert data["candidate_count"] == 4; assert len(candidates) == 4; assert sorted(item["training_rank"] for item in candidates) == [1,2,3,4]; assert sum(item["selected"] for item in candidates) == 1; assert sum(item["test_backtest_id"] is not None for item in candidates) == 1; assert all(item["training_backtest_id"] for item in candidates)' \
+  "${experiment_summary_path}"
+
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${experiment_id}/artifacts/summary.json" \
+  -o "${experiment_summary_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${experiment_id}/artifacts/candidates.parquet" \
+  -o "${experiment_candidates_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${experiment_id}/artifacts/manifest.json" \
+  -o "${experiment_manifest_path}"
+test -s "${experiment_candidates_path}"
+python3 -c \
+  'import json, sys; summary=json.load(open(sys.argv[1])); manifest=json.load(open(sys.argv[2])); assert summary["candidate_count"] == 4; assert summary["winner"]["training_backtest_id"]; assert summary["winner"]["test_backtest_id"]; assert manifest["selection"]["holdout_policy"] == "winner_only"; assert len(manifest["component_backtests"]) == 4; print("smoke test passed: experiment={} winner={}".format(sys.argv[3], summary["winner"]["parameters"]))' \
+  "${experiment_summary_path}" "${experiment_manifest_path}" "${experiment_id}"

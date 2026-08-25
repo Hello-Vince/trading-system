@@ -11,10 +11,17 @@ from trading_system.infrastructure.temporal import connect_temporal
 from trading_system.logging import configure_logging
 from trading_system.worker.activities import (
     execute_backtest,
+    finalize_experiment,
     ingest_dataset,
     mark_job_failed,
+    prepare_experiment,
+    select_experiment_winner,
 )
-from trading_system.worker.workflows import BacktestWorkflow, DatasetWorkflow
+from trading_system.worker.workflows import (
+    BacktestWorkflow,
+    DatasetWorkflow,
+    ExperimentWorkflow,
+)
 
 
 async def run() -> None:
@@ -25,10 +32,17 @@ async def run() -> None:
     worker = Worker(
         client,
         task_queue=settings.temporal_task_queue,
-        workflows=[DatasetWorkflow, BacktestWorkflow],
-        activities=[ingest_dataset, execute_backtest, mark_job_failed],
-        activity_executor=ThreadPoolExecutor(max_workers=2),
-        max_concurrent_activities=2,
+        workflows=[DatasetWorkflow, BacktestWorkflow, ExperimentWorkflow],
+        activities=[
+            ingest_dataset,
+            execute_backtest,
+            prepare_experiment,
+            select_experiment_winner,
+            finalize_experiment,
+            mark_job_failed,
+        ],
+        activity_executor=ThreadPoolExecutor(max_workers=4),
+        max_concurrent_activities=4,
     )
     logger.info("worker.started", task_queue=settings.temporal_task_queue)
     await worker.run()

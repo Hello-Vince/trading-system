@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -133,3 +134,62 @@ class Backtest(Base):
     )
 
     dataset: Mapped[Dataset] = relationship(lazy="raise")
+
+
+class Experiment(Base):
+    __tablename__ = "experiments"
+    __table_args__ = (Index("ix_experiments_owner_created", "owner_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("datasets.id", ondelete="RESTRICT"), index=True
+    )
+    state: Mapped[str] = mapped_column(String(16), default="pending")
+    strategy_name: Mapped[str] = mapped_column(String(64))
+    parameter_grid: Mapped[dict[str, Any]] = mapped_column(JSON)
+    training_start: Mapped[date] = mapped_column(Date)
+    training_end: Mapped[date] = mapped_column(Date)
+    test_start: Mapped[date] = mapped_column(Date)
+    test_end: Mapped[date] = mapped_column(Date)
+    selection_metric: Mapped[str] = mapped_column(String(32))
+    configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    object_prefix: Mapped[str | None] = mapped_column(Text)
+    winner_training_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    winner_test_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class ExperimentCandidate(Base):
+    __tablename__ = "experiment_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "training_backtest_id", name="uq_experiment_candidate_training_backtest"
+        ),
+        UniqueConstraint(
+            "test_backtest_id", name="uq_experiment_candidate_test_backtest"
+        ),
+    )
+
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE"), primary_key=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parameters: Mapped[dict[str, Any]] = mapped_column(JSON)
+    training_backtest_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    training_rank: Mapped[int | None] = mapped_column(Integer)
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)
+    test_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )

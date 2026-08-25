@@ -5,7 +5,11 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from trading_system.api.schemas import AlpacaDatasetRequest, BacktestRequest
+from trading_system.api.schemas import (
+    AlpacaDatasetRequest,
+    BacktestRequest,
+    ExperimentRequest,
+)
 
 
 def test_dataset_request_normalizes_symbols() -> None:
@@ -34,4 +38,58 @@ def test_backtest_defaults_and_windows() -> None:
         BacktestRequest(
             dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
             parameters={"short_window": 50, "long_window": 20},
+        )
+
+
+def test_experiment_request_normalizes_grid() -> None:
+    request = ExperimentRequest(
+        dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+        parameter_grid={
+            "short_windows": [50, 20, 20],
+            "long_windows": [200, 100, 200],
+        },
+        training_window={"start_date": "2010-01-01", "end_date": "2018-12-31"},
+        test_window={"start_date": "2019-01-01", "end_date": "2024-12-31"},
+    )
+    assert request.parameter_grid.short_windows == [20, 50]
+    assert request.parameter_grid.long_windows == [100, 200]
+    assert request.symbol == "SPY"
+    assert request.selection_metric == "sharpe"
+
+
+@pytest.mark.parametrize(
+    ("grid", "training", "test", "message"),
+    [
+        (
+            {"short_windows": [100], "long_windows": [50]},
+            {"start_date": "2010-01-01", "end_date": "2018-12-31"},
+            {"start_date": "2019-01-01", "end_date": "2024-12-31"},
+            "short window",
+        ),
+        (
+            {"short_windows": list(range(1, 12)), "long_windows": list(range(20, 30))},
+            {"start_date": "2010-01-01", "end_date": "2018-12-31"},
+            {"start_date": "2019-01-01", "end_date": "2024-12-31"},
+            "100 candidates",
+        ),
+        (
+            {"short_windows": [20], "long_windows": [100]},
+            {"start_date": "2010-01-01", "end_date": "2020-01-01"},
+            {"start_date": "2019-01-01", "end_date": "2024-12-31"},
+            "must not overlap",
+        ),
+    ],
+)
+def test_experiment_request_validation(
+    grid: dict[str, object],
+    training: dict[str, str],
+    test: dict[str, str],
+    message: str,
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        ExperimentRequest(
+            dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+            parameter_grid=grid,
+            training_window=training,
+            test_window=test,
         )

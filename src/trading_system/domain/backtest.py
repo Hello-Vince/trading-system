@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import numpy as np
@@ -81,9 +82,21 @@ def run_backtest(
     execution: ExecutionModel,
     *,
     initial_cash: float = 100_000.0,
+    evaluation_start: date | None = None,
+    evaluation_end: date | None = None,
 ) -> BacktestResult:
     if not math.isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("initial_cash must be finite and positive")
+    if (evaluation_start is None) != (evaluation_end is None):
+        raise ValueError(
+            "evaluation_start and evaluation_end must be provided together"
+        )
+    if (
+        evaluation_start is not None
+        and evaluation_end is not None
+        and evaluation_end < evaluation_start
+    ):
+        raise ValueError("evaluation_end must not precede evaluation_start")
     targets = strategy.targets(normalize_bars(bars))
     if targets.height <= strategy.warmup_bars:
         raise ValueError(
@@ -94,6 +107,23 @@ def run_backtest(
     opens = targets.get_column("open").to_list()
     closes = targets.get_column("close").to_list()
     weights = targets.get_column("target_weight").to_list()
+
+    start_index = strategy.warmup_bars
+    end_index = len(dates)
+    if evaluation_start is not None and evaluation_end is not None:
+        eligible = [
+            index
+            for index, session_date in enumerate(dates)
+            if evaluation_start <= session_date <= evaluation_end
+        ]
+        if not eligible:
+            raise ValueError("evaluation window contains no trading sessions")
+        start_index = eligible[0]
+        end_index = eligible[-1] + 1
+        if start_index < strategy.warmup_bars:
+            raise ValueError(
+                f"evaluation window requires {strategy.warmup_bars} prior daily bars"
+            )
 
     cash = initial_cash
     quantity = 0.0
@@ -108,7 +138,7 @@ def run_backtest(
     benchmark_exposures: list[float] = []
     benchmark_equities: list[float] = []
 
-    for index in range(strategy.warmup_bars, len(dates)):
+    for index in range(start_index, end_index):
         desired_long = bool(weights[index - 1])
         market_open = float(opens[index])
         if desired_long and quantity == 0:
@@ -146,7 +176,7 @@ def run_backtest(
             )
             quantity = 0.0
 
-        if index == strategy.warmup_bars:
+        if index == start_index:
             fill = execution.buy_price(market_open)
             benchmark_quantity = benchmark_cash / (
                 fill * (1 + execution.commission(1.0))

@@ -4,13 +4,18 @@ import uuid
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from temporalio.client import WorkflowExecutionStatus
 
 from trading_system.api.dependencies import CurrentUser, SessionDep, TemporalDep
 from trading_system.api.schemas import JobResponse
 from trading_system.application.repositories import set_job_state
-from trading_system.infrastructure.models import Job
+from trading_system.infrastructure.models import (
+    Backtest,
+    Experiment,
+    ExperimentCandidate,
+    Job,
+)
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -110,6 +115,41 @@ async def cancel_job(
         raise HTTPException(status.HTTP_409_CONFLICT, "Job is already terminal")
     await temporal.get_workflow_handle(job.workflow_id).cancel()
     await set_job_state(session, job.id, state="cancelled", stage="cancelled")
+    if job.kind == "experiment":
+        experiment = await session.get(Experiment, job.resource_id)
+        if experiment is not None and experiment.state != "ready":
+            experiment.state = "cancelled"
+        candidates = (
+            await session.scalars(
+                select(ExperimentCandidate).where(
+                    ExperimentCandidate.experiment_id == job.resource_id
+                )
+            )
+        ).all()
+        backtest_ids = [candidate.training_backtest_id for candidate in candidates]
+        backtest_ids.extend(
+            candidate.test_backtest_id
+            for candidate in candidates
+            if candidate.test_backtest_id is not None
+        )
+        if backtest_ids:
+            await session.execute(
+                update(Backtest)
+                .where(
+                    Backtest.id.in_(backtest_ids),
+                    Backtest.state.not_in({"ready", "failed", "cancelled"}),
+                )
+                .values(state="cancelled")
+            )
+            await session.execute(
+                update(Job)
+                .where(
+                    Job.kind == "backtest",
+                    Job.resource_id.in_(backtest_ids),
+                    Job.state.not_in({"succeeded", "failed", "cancelled"}),
+                )
+                .values(state="cancelled", stage="cancelled")
+            )
     await session.commit()
     await session.refresh(job)
     return to_response(job)
