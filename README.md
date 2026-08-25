@@ -430,6 +430,11 @@ This reset is destructive and cannot be undone.
 
 ## Development and verification
 
+The staged path from the current research service to automatic paper trading and
+an explicitly gated live pilot is documented in
+[`docs/DEVELOPMENT_ROADMAP.md`](docs/DEVELOPMENT_ROADMAP.md). It includes scoped,
+copy-ready Cursor requests and acceptance gates for every milestone.
+
 If you have `uv` installed for host-side development, run all checks inside the
 locked project environment:
 
