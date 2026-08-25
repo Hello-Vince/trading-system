@@ -1,107 +1,375 @@
 # Trading Research Service
 
-A Python 3.14 service for reproducible, low-frequency trading research with daily
-US equity data. FastAPI accepts authenticated dataset and backtest requests;
-Temporal runs them durably; PostgreSQL stores metadata; and MinIO/S3 stores
-immutable Parquet artifacts.
+A reproducible backend for low-frequency trading research using daily US equity
+data. It collects or imports market data, validates and stores immutable datasets,
+runs backtests as durable background jobs, and exposes results through an
+authenticated REST API.
 
-This is research software, not investment advice or a live execution system.
+> [!IMPORTANT]
+> This is research and backtesting software. It does not connect to a broker,
+> place live or paper orders, manage a portfolio, or provide investment advice.
 
-## WSL prerequisites
+## What the backend does
 
-The authoritative workspace is Ubuntu WSL2, not Windows Python or OneDrive.
+The backend provides the complete server-side workflow for testing a trading
+idea:
+
+1. **Authentication** — creates one owner account and issues short-lived JWT
+   access tokens plus rotating refresh tokens.
+2. **Market data ingestion** — downloads adjusted daily bars from Alpaca or
+   imports a CSV/Parquet file.
+3. **Data validation** — normalizes symbols and dates, validates prices and OHLC
+   relationships, rejects duplicates, and writes a deterministic Parquet dataset.
+4. **Dataset versioning** — records the data source, date range, symbols, content
+   hash, and manifest so a backtest can be reproduced later.
+5. **Durable job execution** — uses Temporal to run data preparation and
+   backtests outside the HTTP request. Jobs can be inspected or cancelled.
+6. **Strategy simulation** — runs the `sma_trend_v1` long/cash strategy with
+   configurable moving-average windows, starting cash, commission, and slippage.
+7. **Performance analysis** — compares the strategy with buy-and-hold and reports
+   total return, CAGR, annualized volatility, Sharpe ratio, maximum drawdown,
+   turnover, exposure, trade count, and ending equity.
+8. **Artifact delivery** — stores and serves the summary, manifest, equity curve,
+   positions, and trades for completed backtests.
+
+## How the system works
+
+A request moves through the backend as follows:
+
+1. A client authenticates with the FastAPI service.
+2. The client submits a dataset or backtest request.
+3. FastAPI validates the request and stores its metadata in PostgreSQL.
+4. FastAPI starts a Temporal workflow and immediately returns a job ID.
+5. The worker executes the workflow and updates the job state as it progresses.
+6. Dataset and backtest files are written to MinIO/S3 as immutable objects.
+7. The client polls the job endpoint until it succeeds, fails, or is cancelled.
+8. After success, the client reads the resource metadata and downloads its
+   artifacts through the authenticated API.
+
+### Local services
+
+| Service | Function | Local address |
+| --- | --- | --- |
+| FastAPI | Authentication, datasets, jobs, backtests, and artifacts | <http://localhost:8000/docs> |
+| Worker | Executes Temporal dataset and backtest workflows | Internal service |
+| PostgreSQL | Stores users, tokens, jobs, datasets, and backtest metadata | Internal service |
+| Temporal | Coordinates durable background workflows | `localhost:7233` |
+| Temporal UI | Displays workflow history and status | <http://localhost:8233> |
+| MinIO | Stores Parquet and JSON artifacts using the S3 API | `localhost:9000` |
+| MinIO console | Displays locally stored objects | <http://localhost:9001> |
+
+## Prerequisites
+
+The application runs in containers and is independent of the host operating
+system. You need:
+
+- Git
+- Docker Desktop or Docker Engine with Docker Compose v2
+- `curl` for the command-line examples below
+
+Python and project packages do not need to be installed on the host. Docker
+builds the required Python 3.14 environment from the locked dependencies.
+
+## Run locally
+
+### 1. Clone and enter the project
 
 ```bash
-sudo usermod -aG docker "$USER"
-# From PowerShell after the command above: wsl --shutdown
-docker info
-curl -LsSf -o /tmp/uv-install.sh https://astral.sh/uv/install.sh
-sh /tmp/uv-install.sh
-mkdir -p ~/src
-git clone https://github.com/Hello-Vince/trading-system.git ~/src/trading-system
-cd ~/src/trading-system
+git clone https://github.com/Hello-Vince/trading-system.git
+cd trading-system
 ```
 
-Do not install project dependencies into Ubuntu's system Python. `uv` creates
-and maintains `.venv` using CPython 3.14.
+If the repository is already present, only change into its directory.
 
-## Local development
+### 2. Create the local configuration
+
+On macOS or Linux:
 
 ```bash
 cp .env.example .env
-# Replace JWT_SECRET and BOOTSTRAP_TOKEN; add Alpaca credentials for downloads.
+```
+
+On PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Before using the service, edit `.env` and replace these development values:
+
+```dotenv
+JWT_SECRET=replace-with-at-least-32-random-characters
+BOOTSTRAP_TOKEN=replace-with-one-time-bootstrap-token
+```
+
+To download market data from Alpaca, also set:
+
+```dotenv
+ALPACA_API_KEY=your-api-key
+ALPACA_SECRET_KEY=your-secret-key
+```
+
+Alpaca credentials are not required when importing your own CSV or Parquet data.
+Do not commit `.env` or real credentials.
+
+### 3. Build and start the backend
+
+```bash
+docker compose up --build -d
+```
+
+The first build downloads the service images and installs the locked Python
+dependencies. Later starts are faster.
+
+### 4. Check that it is ready
+
+```bash
+docker compose ps
+curl http://localhost:8000/ready
+```
+
+A ready API returns:
+
+```json
+{"status":"ready","postgres":"ok","temporal":"connected"}
+```
+
+Useful troubleshooting commands:
+
+```bash
+docker compose logs -f api worker
+docker compose logs migrate
+```
+
+## Run your first trading research workflow
+
+The commands below demonstrate the full research cycle: authenticate, prepare a
+dataset, run a strategy simulation, and retrieve the results. Replace all values
+inside angle brackets, including the brackets themselves.
+
+You can also perform these operations interactively in Swagger at
+<http://localhost:8000/docs>.
+
+### 1. Create the owner account once
+
+Use the `BOOTSTRAP_TOKEN` from `.env`. The password must contain at least 12
+characters.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/bootstrap \
+  -H 'Content-Type: application/json' \
+  -H 'X-Bootstrap-Token: <your-bootstrap-token>' \
+  -d '{"email":"owner@example.com","password":"replace-with-a-long-password"}'
+```
+
+Save the `access_token` and `refresh_token` from the response. Bootstrap succeeds
+only once. On later sessions, log in instead:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"owner@example.com","password":"replace-with-a-long-password"}'
+```
+
+Use the returned access token in every protected request:
+
+```text
+Authorization: Bearer <access-token>
+```
+
+### 2. Create a dataset
+
+Choose either Alpaca or a local file.
+
+#### Option A: download daily bars from Alpaca
+
+This option requires the Alpaca credentials in `.env`. An explicit end date
+makes the dataset reproducible.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/datasets/alpaca \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-2010-2025' \
+  -d '{
+    "symbols":["SPY"],
+    "start_date":"2010-01-01",
+    "end_date":"2025-12-31",
+    "feed":"iex",
+    "adjustment":"all"
+  }'
+```
+
+#### Option B: import CSV or Parquet data
+
+Imported data must contain these columns:
+
+```text
+symbol,session_date,open,high,low,close,volume
+```
+
+The repository includes a small sample suitable for a quick demonstration:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/datasets/import \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Idempotency-Key: sample-bars-v1' \
+  -F 'adjustment=raw' \
+  -F 'file=@tests/fixtures/sample_bars.csv;type=text/csv'
+```
+
+Both requests return a `resource_id` (the dataset ID), a `job_id`, and a
+`status_url`. Reusing an idempotency key with the same request safely returns the
+original job instead of creating duplicate work.
+
+### 3. Wait for dataset preparation
+
+Poll the returned job ID:
+
+```bash
+curl http://localhost:8000/api/v1/jobs/<dataset-job-id> \
+  -H 'Authorization: Bearer <access-token>'
+```
+
+Continue when `state` is `succeeded`. If it is `failed`, inspect `error_code` and
+`error_message`. You can also inspect the prepared dataset:
+
+```bash
+curl http://localhost:8000/api/v1/datasets/<dataset-id> \
+  -H 'Authorization: Bearer <access-token>'
+```
+
+### 4. Submit a backtest
+
+For a full Alpaca dataset, the reference 50/200-day SMA configuration is:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/backtests \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-sma-50-200-v1' \
+  -d '{
+    "dataset_id":"<dataset-id>",
+    "strategy":"sma_trend_v1",
+    "parameters":{"symbol":"SPY","short_window":50,"long_window":200},
+    "initial_cash":100000,
+    "commission_bps":0,
+    "slippage_bps":5
+  }'
+```
+
+If you imported `tests/fixtures/sample_bars.csv`, use windows of 3 and 5 because
+the sample is intentionally small:
+
+```json
+"parameters":{"symbol":"SPY","short_window":3,"long_window":5}
+```
+
+The strategy generates its signal from completed daily closes and fills an order
+at the next session's open. It can be fully invested long or remain in cash.
+
+### 5. Wait for the backtest
+
+```bash
+curl http://localhost:8000/api/v1/jobs/<backtest-job-id> \
+  -H 'Authorization: Bearer <access-token>'
+```
+
+When the job succeeds, request the backtest record and metrics:
+
+```bash
+curl http://localhost:8000/api/v1/backtests/<backtest-id> \
+  -H 'Authorization: Bearer <access-token>'
+```
+
+### 6. Download and review the results
+
+Download the human-readable summary:
+
+```bash
+curl http://localhost:8000/api/v1/backtests/<backtest-id>/artifacts/summary.json \
+  -H 'Authorization: Bearer <access-token>' \
+  -o summary.json
+```
+
+Replace `summary.json` in the URL to download any completed artifact:
+
+- `summary.json` — strategy and buy-and-hold performance metrics
+- `manifest.json` — backtest inputs and artifact metadata
+- `equity_curve.parquet` — strategy and benchmark equity by session
+- `positions.parquet` — daily cash, quantity, price, equity, and exposure
+- `trades.parquet` — simulated fills, quantities, notionals, and commissions
+
+Review results as research evidence, compare multiple configurations, and account
+for assumptions and overfitting before drawing conclusions. No step in this
+workflow sends an order to a brokerage account.
+
+## Stop or reset the local environment
+
+Stop the services while preserving PostgreSQL and MinIO data:
+
+```bash
+docker compose down
+```
+
+Start them again with:
+
+```bash
+docker compose up -d
+```
+
+To remove all local application data, including the owner account, datasets, and
+artifacts, explicitly remove the named volumes:
+
+```bash
+docker compose down --volumes
+```
+
+This reset is destructive and cannot be undone.
+
+## Development and verification
+
+If you have `uv` installed for host-side development, run all checks inside the
+locked project environment:
+
+```bash
 uv sync --all-groups
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
 uv run pytest
-docker compose up --build
 ```
 
-Run the credential-free Compose integration test with
-`./scripts/smoke-local.sh`. With Alpaca credentials configured on the worker,
-set `OWNER_EMAIL` and `OWNER_PASSWORD` and run `./scripts/smoke-alpaca.sh` for
-the opt-in provider-to-artifact smoke test.
-
-Services:
-
-- API and Swagger: <http://localhost:8000/docs>
-- Temporal UI: <http://localhost:8233>
-- MinIO console: <http://localhost:9001>
-
-PostgreSQL, Temporal, and MinIO use Docker named volumes. No runtime data is
-written to the source tree.
-
-## First run
-
-Bootstrap is available exactly once:
+Alternatively, run the test image without installing Python locally:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/auth/bootstrap \
-  -H 'Content-Type: application/json' \
-  -H 'X-Bootstrap-Token: development-bootstrap-token' \
-  -d '{"email":"owner@example.com","password":"replace-with-a-long-password"}'
+docker compose --profile test run --rm test
 ```
 
-Use the returned access token as `Authorization: Bearer <token>`. Create a
-snapshot with an explicit end date:
+The credential-free end-to-end check imports the included sample data and runs a
+small backtest:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/datasets/alpaca \
-  -H 'Authorization: Bearer <token>' \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: spy-2010-2025' \
-  -d '{"symbols":["SPY"],"start_date":"2010-01-01","end_date":"2025-12-31"}'
+./scripts/smoke-local.sh
 ```
 
-Poll the returned job URL. After the dataset succeeds, submit:
+With Alpaca credentials configured, set `OWNER_EMAIL` and `OWNER_PASSWORD` and
+run `./scripts/smoke-alpaca.sh` for the opt-in provider-to-artifact smoke test.
 
-```json
-{
-  "dataset_id": "<dataset UUID>",
-  "strategy": "sma_trend_v1",
-  "parameters": {"symbol": "SPY", "short_window": 50, "long_window": 200},
-  "initial_cash": 100000,
-  "commission_bps": 0,
-  "slippage_bps": 5
-}
-```
-
-Completed backtests expose `summary.json`, `manifest.json`,
-`equity_curve.parquet`, `positions.parquet`, and `trades.parquet` through the
-authenticated artifact endpoint.
-
-## Research assumptions
+## Research assumptions and limits
 
 - Daily adjusted bars (`Adjustment.ALL`) and IEX are the Alpaca defaults.
 - Signals use completed closes and orders fill at the next session's open.
-- The reference strategy is long/cash only, uses fractional shares, and has no
-  leverage, shorts, taxes, or explicit dividend cash ledger.
-- Buy-and-hold uses the same eligible start and cost model.
-- Live/paper trading, scheduling, UI, intraday data, and HFT are out of scope.
+- The reference strategy is long/cash only and uses fractional shares.
+- There is no leverage, short selling, tax model, or explicit dividend cash
+  ledger.
+- Buy-and-hold uses the same eligible start date and execution-cost model.
+- Live trading, paper trading, brokerage connectivity, scheduling, intraday data,
+  portfolio management, and HFT are outside the current scope.
 
-## Cloud boundary
+## Deployment boundary
 
-The same image accepts hosted `DATABASE_URL`, Temporal address/namespace, and
-S3 endpoint/bucket credentials. AWS infrastructure, TLS, WAF/API Gateway,
-backups, and production operations are deliberately separate work.
+The same application image accepts hosted PostgreSQL, Temporal, and S3-compatible
+services through environment variables. Production networking, TLS, secrets
+management, backups, monitoring, and cloud infrastructure are separate
+deployment concerns.
