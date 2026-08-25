@@ -116,7 +116,7 @@ verification results. Do not commit or push unless explicitly requested.
 
 ## Milestone 1 — Immutable strategy releases
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 

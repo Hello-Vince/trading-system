@@ -307,6 +307,7 @@ async def get_experiment(
             for candidate, training_backtest in candidate_rows:
                 fold_candidates.append(
                     ExperimentFoldCandidateResponse(
+                        ordinal=candidate.ordinal,
                         parameters=candidate.parameters,
                         training_rank=candidate.training_rank,
                         selected=candidate.selected,

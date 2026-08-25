@@ -231,6 +231,7 @@ class ExperimentRequest(StrictModel):
 
 
 class ExperimentFoldCandidateResponse(StrictModel):
+    ordinal: int
     parameters: dict[str, Any]
     training_rank: int | None
     selected: bool
@@ -286,3 +287,40 @@ class ExperimentResponse(StrictModel):
 class ExperimentDetailResponse(ExperimentResponse):
     candidates: list[ExperimentCandidateResponse] = Field(default_factory=list)
     folds: list[ExperimentFoldResponse] = Field(default_factory=list)
+
+
+class StrategyReleaseRequest(StrictModel):
+    experiment_id: uuid.UUID
+    fold_number: int = Field(ge=1)
+    candidate_ordinal: int = Field(ge=0)
+
+
+class StrategyReleaseTransitionResponse(StrictModel):
+    from_state: str | None
+    to_state: str
+    action: Literal["create", "approve_for_paper", "retire"]
+    created_at: datetime
+
+
+class StrategyReleaseResponse(StrictModel):
+    id: uuid.UUID
+    state: Literal["draft", "approved_for_paper", "retired"]
+    strategy_name: str
+    strategy_version: str
+    symbol: str
+    parameters: dict[str, Any]
+    dataset_id: uuid.UUID
+    dataset_content_sha256: str
+    experiment_id: uuid.UUID
+    fold_number: int
+    candidate_ordinal: int
+    training_backtest_id: uuid.UUID
+    execution: dict[str, Any]
+    software_version: str
+    paper_deployable: bool
+    artifacts: list[str]
+    created_at: datetime
+
+
+class StrategyReleaseDetailResponse(StrategyReleaseResponse):
+    transitions: list[StrategyReleaseTransitionResponse] = Field(default_factory=list)

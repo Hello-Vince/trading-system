@@ -14,7 +14,7 @@ from sqlalchemy import text
 from starlette.middleware.base import RequestResponseEndpoint
 
 from trading_system import __version__
-from trading_system.api import auth, backtests, datasets, experiments, jobs
+from trading_system.api import auth, backtests, datasets, experiments, jobs, releases
 from trading_system.config import get_settings
 from trading_system.infrastructure.database import Database
 from trading_system.infrastructure.storage import S3ArtifactStore
@@ -98,6 +98,7 @@ def create_app() -> FastAPI:
     app.include_router(datasets.router, prefix="/api/v1")
     app.include_router(backtests.router, prefix="/api/v1")
     app.include_router(experiments.router, prefix="/api/v1")
+    app.include_router(releases.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])

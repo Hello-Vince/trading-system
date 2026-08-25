@@ -25,3 +25,25 @@ def test_migration_downgrade_sql_drops_walk_forward_tables() -> None:
     )
     assert "DROP TABLE experiment_fold_candidates" in output
     assert "DROP TABLE experiment_folds" in output
+
+
+def test_migration_upgrade_sql_contains_strategy_release_tables() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "upgrade", "head", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "strategy_releases" in output
+    assert "strategy_release_events" in output
+
+
+def test_migration_downgrade_sql_drops_strategy_release_tables() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "downgrade", "0005:0004", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "DROP TABLE strategy_release_events" in output
+    assert "DROP TABLE strategy_releases" in output

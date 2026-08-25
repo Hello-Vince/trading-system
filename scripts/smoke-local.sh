@@ -275,3 +275,89 @@ test -s "${wf_equity_path}"
 python3 -c \
   'import json, sys; summary=json.load(open(sys.argv[1])); manifest=json.load(open(sys.argv[2])); assert summary["fold_count"] == 2; assert "out_of_sample" in summary; assert manifest["schema_version"] == 2; print("smoke test passed: walk_forward={}".format(sys.argv[3]))' \
   "${wf_summary_path}" "${wf_manifest_path}" "${wf_experiment_id}"
+
+fixed_release_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-fixed-v1' \
+  -d "{\"experiment_id\":\"${experiment_id}\",\"fold_number\":1,\"candidate_ordinal\":0}" \
+  "${api_url}/api/v1/strategy-releases")"
+test "${fixed_release_status}" = "409"
+
+release_payload="$(python3 -c \
+  'import json, sys; detail=json.load(open(sys.argv[1])); fold=detail["folds"][0]; candidate=fold["candidates"][0]; print(json.dumps({"experiment_id": detail["id"], "fold_number": fold["fold_number"], "candidate_ordinal": candidate["ordinal"]}))' \
+  "${wf_detail_path}")"
+release_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-wf-v1' \
+  -d "${release_payload}" \
+  "${api_url}/api/v1/strategy-releases")"
+release_id="$(printf '%s' "${release_response}" | json_field id)"
+replayed_release_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-wf-v1' \
+  -d "${release_payload}" \
+  "${api_url}/api/v1/strategy-releases")"
+test "$(printf '%s' "${replayed_release_response}" | json_field id)" = "${release_id}"
+release_conflict_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-wf-v1' \
+  -d "{\"experiment_id\":\"${wf_experiment_id}\",\"fold_number\":2,\"candidate_ordinal\":0}" \
+  "${api_url}/api/v1/strategy-releases")"
+test "${release_conflict_status}" = "409"
+
+unauthenticated_release_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  "${api_url}/api/v1/strategy-releases")"
+test "${unauthenticated_release_status}" = "401"
+missing_release_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/strategy-releases/00000000-0000-0000-0000-000000000000")"
+test "${missing_release_status}" = "404"
+unknown_release_artifact_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/strategy-releases/${release_id}/artifacts/summary.json")"
+test "${unknown_release_artifact_status}" = "404"
+
+approved_release_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-approve-v1' \
+  -X POST \
+  "${api_url}/api/v1/strategy-releases/${release_id}/approve-for-paper")"
+test "$(printf '%s' "${approved_release_response}" | json_field state)" = "approved_for_paper"
+replayed_approve_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-approve-v1' \
+  -X POST \
+  "${api_url}/api/v1/strategy-releases/${release_id}/approve-for-paper")"
+test "$(printf '%s' "${replayed_approve_response}" | json_field state)" = "approved_for_paper"
+
+release_manifest_path="$(mktemp)"
+trap 'rm -f "${summary_path}" "${experiment_summary_path}" "${experiment_candidates_path}" "${experiment_manifest_path}" "${wf_detail_path}" "${wf_summary_path}" "${wf_folds_path}" "${wf_equity_path}" "${wf_manifest_path}" "${release_manifest_path}"' EXIT
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/strategy-releases/${release_id}/artifacts/manifest.json" \
+  -o "${release_manifest_path}"
+python3 -c \
+  'import json, sys; manifest=json.load(open(sys.argv[1])); assert manifest["schema_version"] == 1; assert manifest["strategy"] == "sma_trend_v1"; assert manifest["dataset_content_sha256"]; assert manifest["evidence"]["fold_number"] == 1; print("smoke test passed: release={}".format(sys.argv[2]))' \
+  "${release_manifest_path}" "${release_id}"
+
+retired_release_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-retire-v1' \
+  -X POST \
+  "${api_url}/api/v1/strategy-releases/${release_id}/retire")"
+test "$(printf '%s' "${retired_release_response}" | json_field state)" = "retired"
+replayed_retire_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-release-retire-v1' \
+  -X POST \
+  "${api_url}/api/v1/strategy-releases/${release_id}/retire")"
+test "$(printf '%s' "${replayed_retire_response}" | json_field state)" = "retired"
+approve_after_retire_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H "Authorization: Bearer ${access_token}" \
+  -X POST \
+  "${api_url}/api/v1/strategy-releases/${release_id}/approve-for-paper")"
+test "${approve_after_retire_status}" = "409"
