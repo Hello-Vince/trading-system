@@ -15,10 +15,13 @@ with workflow.unsafe.imports_passed_through():
         ingest_dataset,
         mark_job_failed,
         prepare_experiment,
+        prepare_fold_training,
         select_experiment_winner,
+        select_fold_winner,
     )
     from trading_system.worker.contracts import (
         ExperimentFinalizeInput,
+        FoldWorkflowInput,
         JobFailureInput,
         JobWorkflowInput,
     )
@@ -75,6 +78,24 @@ class BacktestWorkflow:
             raise
 
 
+async def _run_training_batches(children: list[dict[str, str]]) -> None:
+    for offset in range(0, len(children), 4):
+        batch = children[offset : offset + 4]
+        await asyncio.gather(
+            *(
+                workflow.execute_child_workflow(
+                    BacktestWorkflow.run,
+                    JobWorkflowInput(
+                        job_id=child["job_id"],
+                        resource_id=child["resource_id"],
+                    ),
+                    id=child["workflow_id"],
+                )
+                for child in batch
+            )
+        )
+
+
 @workflow.defn
 class ExperimentWorkflow:
     @workflow.run
@@ -87,23 +108,49 @@ class ExperimentWorkflow:
                 heartbeat_timeout=timedelta(minutes=1),
                 retry_policy=_RETRY_POLICY,
             )
-            children = list(prepared["training_backtests"])
-            for offset in range(0, len(children), 4):
-                batch = children[offset : offset + 4]
-                await asyncio.gather(
-                    *(
-                        workflow.execute_child_workflow(
-                            BacktestWorkflow.run,
-                            JobWorkflowInput(
-                                job_id=child["job_id"],
-                                resource_id=child["resource_id"],
-                            ),
-                            id=child["workflow_id"],
-                        )
-                        for child in batch
+            if prepared["mode"] == "walk_forward":
+                for fold in prepared["folds"]:
+                    fold_input = FoldWorkflowInput(
+                        job_id=input.job_id,
+                        resource_id=input.resource_id,
+                        fold_number=int(fold["fold_number"]),
                     )
+                    fold_prepared = await workflow.execute_activity(
+                        prepare_fold_training,
+                        fold_input,
+                        start_to_close_timeout=timedelta(minutes=10),
+                        heartbeat_timeout=timedelta(minutes=1),
+                        retry_policy=_RETRY_POLICY,
+                    )
+                    await _run_training_batches(
+                        list(fold_prepared["training_backtests"])
+                    )
+                    test = await workflow.execute_activity(
+                        select_fold_winner,
+                        fold_input,
+                        start_to_close_timeout=timedelta(minutes=5),
+                        retry_policy=_RETRY_POLICY,
+                    )
+                    await workflow.execute_child_workflow(
+                        BacktestWorkflow.run,
+                        JobWorkflowInput(
+                            job_id=test["job_id"], resource_id=test["resource_id"]
+                        ),
+                        id=test["workflow_id"],
+                    )
+                return await workflow.execute_activity(
+                    finalize_experiment,
+                    ExperimentFinalizeInput(
+                        job_id=input.job_id,
+                        resource_id=input.resource_id,
+                    ),
+                    start_to_close_timeout=timedelta(minutes=10),
+                    heartbeat_timeout=timedelta(minutes=1),
+                    retry_policy=_RETRY_POLICY,
                 )
 
+            children = list(prepared["training_backtests"])
+            await _run_training_batches(children)
             test = await workflow.execute_activity(
                 select_experiment_winner,
                 input,

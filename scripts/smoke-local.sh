@@ -157,7 +157,7 @@ experiment_payload="{\"dataset_id\":\"${dataset_id}\",\"strategy\":\"sma_trend_v
 experiment_response="$(curl --silent --show-error --fail \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer ${access_token}" \
-  -H 'Idempotency-Key: smoke-experiment-v1' \
+  -H 'Idempotency-Key: smoke-experiment-v2' \
   -d "${experiment_payload}" \
   "${api_url}/api/v1/experiments")"
 experiment_id="$(printf '%s' "${experiment_response}" | json_field resource_id)"
@@ -166,7 +166,7 @@ poll_job "${access_token}" "${experiment_job_id}"
 replayed_experiment_response="$(curl --silent --show-error --fail \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer ${access_token}" \
-  -H 'Idempotency-Key: smoke-experiment-v1' \
+  -H 'Idempotency-Key: smoke-experiment-v2' \
   -d "${experiment_payload}" \
   "${api_url}/api/v1/experiments")"
 test "$(printf '%s' "${replayed_experiment_response}" | json_field job_id)" = "${experiment_job_id}"
@@ -195,3 +195,83 @@ test -s "${experiment_candidates_path}"
 python3 -c \
   'import json, sys; summary=json.load(open(sys.argv[1])); manifest=json.load(open(sys.argv[2])); assert summary["candidate_count"] == 4; assert summary["winner"]["training_backtest_id"]; assert summary["winner"]["test_backtest_id"]; assert manifest["selection"]["holdout_policy"] == "winner_only"; assert len(manifest["component_backtests"]) == 4; print("smoke test passed: experiment={} winner={}".format(sys.argv[3], summary["winner"]["parameters"]))' \
   "${experiment_summary_path}" "${experiment_manifest_path}" "${experiment_id}"
+
+wf_dataset_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-wf-dataset-v1' \
+  -F 'adjustment=raw' \
+  -F 'file=@tests/fixtures/walk_forward_bars.csv;type=text/csv' \
+  "${api_url}/api/v1/datasets/import")"
+wf_dataset_id="$(printf '%s' "${wf_dataset_response}" | json_field resource_id)"
+wf_dataset_job_id="$(printf '%s' "${wf_dataset_response}" | json_field job_id)"
+poll_job "${access_token}" "${wf_dataset_job_id}"
+
+wf_experiment_payload="{\"dataset_id\":\"${wf_dataset_id}\",\"strategy\":\"sma_trend_v1\",\"symbol\":\"SPY\",\"parameter_grid\":{\"short_windows\":[2,3],\"long_windows\":[4,5]},\"validation\":{\"mode\":\"walk_forward\",\"start_date\":\"2020-01-01\",\"end_date\":\"2022-12-31\",\"initial_training_years\":1,\"test_years\":1,\"step_years\":1,\"training_mode\":\"expanding\"},\"initial_cash\":100000,\"commission_bps\":0,\"slippage_bps\":5}"
+wf_experiment_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-wf-experiment-v1' \
+  -d "${wf_experiment_payload}" \
+  "${api_url}/api/v1/experiments")"
+wf_experiment_id="$(printf '%s' "${wf_experiment_response}" | json_field resource_id)"
+wf_experiment_job_id="$(printf '%s' "${wf_experiment_response}" | json_field job_id)"
+for _ in $(seq 1 120); do
+  wf_job_response="$(curl --silent --show-error --fail \
+    -H "Authorization: Bearer ${access_token}" \
+    "${api_url}/api/v1/jobs/${wf_experiment_job_id}")"
+  wf_state="$(printf '%s' "${wf_job_response}" | json_field state)"
+  case "${wf_state}" in
+    succeeded)
+      break
+      ;;
+    failed|cancelled)
+      printf 'walk-forward job %s ended in state %s\n' "${wf_experiment_job_id}" "${wf_state}" >&2
+      printf '%s\n' "${wf_job_response}" >&2
+      exit 1
+      ;;
+  esac
+  sleep 1
+done
+test "${wf_state}" = "succeeded"
+replayed_wf_experiment_response="$(curl --silent --show-error --fail \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-wf-experiment-v1' \
+  -d "${wf_experiment_payload}" \
+  "${api_url}/api/v1/experiments")"
+test "$(printf '%s' "${replayed_wf_experiment_response}" | json_field job_id)" = "${wf_experiment_job_id}"
+
+wf_detail_path="$(mktemp)"
+wf_summary_path="$(mktemp)"
+wf_folds_path="$(mktemp)"
+wf_equity_path="$(mktemp)"
+wf_manifest_path="$(mktemp)"
+trap 'rm -f "${summary_path}" "${experiment_summary_path}" "${experiment_candidates_path}" "${experiment_manifest_path}" "${wf_detail_path}" "${wf_summary_path}" "${wf_folds_path}" "${wf_equity_path}" "${wf_manifest_path}"' EXIT
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${wf_experiment_id}" \
+  -o "${wf_detail_path}"
+python3 -c \
+  'import json, sys; data=json.load(open(sys.argv[1])); assert data["state"] == "ready"; assert data["validation_mode"] == "walk_forward"; assert data["fold_count"] == 2; assert len(data["folds"]) == 2; assert all(fold["winner_test_backtest_id"] for fold in data["folds"])' \
+  "${wf_detail_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${wf_experiment_id}/artifacts/summary.json" \
+  -o "${wf_summary_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${wf_experiment_id}/artifacts/folds.parquet" \
+  -o "${wf_folds_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${wf_experiment_id}/artifacts/out_of_sample_equity.parquet" \
+  -o "${wf_equity_path}"
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/experiments/${wf_experiment_id}/artifacts/manifest.json" \
+  -o "${wf_manifest_path}"
+test -s "${wf_folds_path}"
+test -s "${wf_equity_path}"
+python3 -c \
+  'import json, sys; summary=json.load(open(sys.argv[1])); manifest=json.load(open(sys.argv[2])); assert summary["fold_count"] == 2; assert "out_of_sample" in summary; assert manifest["schema_version"] == 2; print("smoke test passed: walk_forward={}".format(sys.argv[3]))' \
+  "${wf_summary_path}" "${wf_manifest_path}" "${wf_experiment_id}"

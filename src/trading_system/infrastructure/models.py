@@ -138,7 +138,13 @@ class Backtest(Base):
 
 class Experiment(Base):
     __tablename__ = "experiments"
-    __table_args__ = (Index("ix_experiments_owner_created", "owner_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_experiments_owner_created", "owner_id", "created_at"),
+        CheckConstraint(
+            "(validation_mode = 'fixed' AND training_start IS NOT NULL AND training_end IS NOT NULL AND test_start IS NOT NULL AND test_end IS NOT NULL AND validation_config IS NULL) OR (validation_mode = 'walk_forward' AND validation_config IS NOT NULL)",
+            name="ck_experiments_validation_mode",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -150,10 +156,12 @@ class Experiment(Base):
     state: Mapped[str] = mapped_column(String(16), default="pending")
     strategy_name: Mapped[str] = mapped_column(String(64))
     parameter_grid: Mapped[dict[str, Any]] = mapped_column(JSON)
-    training_start: Mapped[date] = mapped_column(Date)
-    training_end: Mapped[date] = mapped_column(Date)
-    test_start: Mapped[date] = mapped_column(Date)
-    test_end: Mapped[date] = mapped_column(Date)
+    validation_mode: Mapped[str] = mapped_column(String(32), default="fixed")
+    validation_config: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    training_start: Mapped[date | None] = mapped_column(Date)
+    training_end: Mapped[date | None] = mapped_column(Date)
+    test_start: Mapped[date | None] = mapped_column(Date)
+    test_end: Mapped[date | None] = mapped_column(Date)
     selection_metric: Mapped[str] = mapped_column(String(32))
     configuration: Mapped[dict[str, Any]] = mapped_column(JSON)
     summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
@@ -193,3 +201,51 @@ class ExperimentCandidate(Base):
     test_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("backtests.id", ondelete="RESTRICT")
     )
+
+
+class ExperimentFold(Base):
+    __tablename__ = "experiment_folds"
+
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE"), primary_key=True
+    )
+    fold_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    requested_train_start: Mapped[date] = mapped_column(Date)
+    requested_train_end: Mapped[date] = mapped_column(Date)
+    requested_test_start: Mapped[date] = mapped_column(Date)
+    requested_test_end: Mapped[date] = mapped_column(Date)
+    resolved_train_start: Mapped[date] = mapped_column(Date)
+    resolved_train_end: Mapped[date] = mapped_column(Date)
+    resolved_test_start: Mapped[date] = mapped_column(Date)
+    resolved_test_end: Mapped[date] = mapped_column(Date)
+    train_session_count: Mapped[int] = mapped_column(Integer)
+    test_session_count: Mapped[int] = mapped_column(Integer)
+    selected_parameters: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    winner_training_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    winner_test_backtest_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+
+
+class ExperimentFoldCandidate(Base):
+    __tablename__ = "experiment_fold_candidates"
+    __table_args__ = (
+        UniqueConstraint(
+            "training_backtest_id",
+            name="uq_experiment_fold_candidate_training_backtest",
+        ),
+    )
+
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE"), primary_key=True
+    )
+    fold_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parameters: Mapped[dict[str, Any]] = mapped_column(JSON)
+    training_backtest_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    training_rank: Mapped[int | None] = mapped_column(Integer)
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -93,3 +93,94 @@ def test_experiment_request_validation(
             training_window=training,
             test_window=test,
         )
+
+
+def test_walk_forward_request_parses() -> None:
+    request = ExperimentRequest(
+        dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+        parameter_grid={"short_windows": [20, 50], "long_windows": [150, 200]},
+        validation={
+            "mode": "walk_forward",
+            "start_date": "2010-01-01",
+            "end_date": "2025-12-31",
+            "initial_training_years": 5,
+            "test_years": 1,
+            "step_years": 1,
+            "training_mode": "expanding",
+        },
+    )
+    assert request.validation is not None
+    assert request.training_window is None
+    assert request.test_window is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            {
+                "dataset_id": "65a41406-dc6f-4910-8482-67f069614da6",
+                "parameter_grid": {"short_windows": [20], "long_windows": [100]},
+            },
+            "provide exactly one",
+        ),
+        (
+            {
+                "dataset_id": "65a41406-dc6f-4910-8482-67f069614da6",
+                "parameter_grid": {"short_windows": [20], "long_windows": [100]},
+                "training_window": {
+                    "start_date": "2010-01-01",
+                    "end_date": "2018-12-31",
+                },
+                "test_window": {"start_date": "2019-01-01", "end_date": "2024-12-31"},
+                "validation": {
+                    "mode": "walk_forward",
+                    "start_date": "2010-01-01",
+                    "end_date": "2025-12-31",
+                    "initial_training_years": 5,
+                    "test_years": 1,
+                    "step_years": 1,
+                    "training_mode": "expanding",
+                },
+            },
+            "provide exactly one",
+        ),
+        (
+            {
+                "dataset_id": "65a41406-dc6f-4910-8482-67f069614da6",
+                "parameter_grid": {"short_windows": [20], "long_windows": [100]},
+                "validation": {
+                    "mode": "walk_forward",
+                    "start_date": "2010-01-01",
+                    "end_date": "2011-01-01",
+                    "initial_training_years": 5,
+                    "test_years": 1,
+                    "step_years": 1,
+                    "training_mode": "expanding",
+                },
+            },
+            "too short",
+        ),
+        (
+            {
+                "dataset_id": "65a41406-dc6f-4910-8482-67f069614da6",
+                "parameter_grid": {"short_windows": [20], "long_windows": [100]},
+                "validation": {
+                    "mode": "walk_forward",
+                    "start_date": "2010-01-01",
+                    "end_date": "2025-12-31",
+                    "initial_training_years": 5,
+                    "test_years": 2,
+                    "step_years": 1,
+                    "training_mode": "expanding",
+                },
+            },
+            "step_years",
+        ),
+    ],
+)
+def test_walk_forward_request_validation(
+    payload: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        ExperimentRequest.model_validate(payload)

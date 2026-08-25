@@ -14,6 +14,9 @@ from trading_system.infrastructure.models import (
     Backtest,
     Dataset,
     Experiment,
+    ExperimentCandidate,
+    ExperimentFold,
+    ExperimentFoldCandidate,
     Job,
     RefreshToken,
     User,
@@ -238,10 +241,12 @@ async def create_experiment_and_job(
     dataset: Dataset,
     strategy_name: str,
     parameter_grid: dict[str, Any],
-    training_start: date,
-    training_end: date,
-    test_start: date,
-    test_end: date,
+    validation_mode: str,
+    validation_config: dict[str, Any] | None,
+    training_start: date | None,
+    training_end: date | None,
+    test_start: date | None,
+    test_end: date | None,
     selection_metric: str,
     configuration: dict[str, Any],
     payload: dict[str, Any],
@@ -269,6 +274,7 @@ async def create_experiment_and_job(
         state="pending",
         strategy_name=strategy_name,
         parameter_grid=parameter_grid,
+        validation_mode=validation_mode,
         training_start=training_start,
         training_end=training_end,
         test_start=test_start,
@@ -280,6 +286,8 @@ async def create_experiment_and_job(
         winner_training_backtest_id=None,
         winner_test_backtest_id=None,
     )
+    if validation_config is not None:
+        experiment.validation_config = validation_config
     job_id = uuid.uuid4()
     job = Job(
         id=job_id,
@@ -298,6 +306,48 @@ async def create_experiment_and_job(
     session.add_all([experiment, job])
     await session.flush()
     return experiment, job, True
+
+
+async def experiment_component_backtest_ids(
+    session: AsyncSession, experiment_id: uuid.UUID
+) -> list[uuid.UUID]:
+    experiment = await session.get(Experiment, experiment_id)
+    if experiment is None:
+        return []
+    if experiment.validation_mode == "fixed":
+        candidates = (
+            await session.scalars(
+                select(ExperimentCandidate).where(
+                    ExperimentCandidate.experiment_id == experiment_id
+                )
+            )
+        ).all()
+        backtest_ids = [candidate.training_backtest_id for candidate in candidates]
+        backtest_ids.extend(
+            candidate.test_backtest_id
+            for candidate in candidates
+            if candidate.test_backtest_id is not None
+        )
+        return backtest_ids
+    fold_candidates = (
+        await session.scalars(
+            select(ExperimentFoldCandidate).where(
+                ExperimentFoldCandidate.experiment_id == experiment_id
+            )
+        )
+    ).all()
+    backtest_ids = [candidate.training_backtest_id for candidate in fold_candidates]
+    folds = (
+        await session.scalars(
+            select(ExperimentFold).where(ExperimentFold.experiment_id == experiment_id)
+        )
+    ).all()
+    backtest_ids.extend(
+        fold.winner_test_backtest_id
+        for fold in folds
+        if fold.winner_test_backtest_id is not None
+    )
+    return backtest_ids
 
 
 async def set_job_state(

@@ -20,4 +20,11 @@ class JobFailureInput:
 class ExperimentFinalizeInput:
     job_id: str
     resource_id: str
-    resolved_windows: dict[str, Any]
+    resolved_windows: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FoldWorkflowInput:
+    job_id: str
+    resource_id: str
+    fold_number: int

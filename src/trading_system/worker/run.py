@@ -15,7 +15,9 @@ from trading_system.worker.activities import (
     ingest_dataset,
     mark_job_failed,
     prepare_experiment,
+    prepare_fold_training,
     select_experiment_winner,
+    select_fold_winner,
 )
 from trading_system.worker.workflows import (
     BacktestWorkflow,
@@ -37,7 +39,9 @@ async def run() -> None:
             ingest_dataset,
             execute_backtest,
             prepare_experiment,
+            prepare_fold_training,
             select_experiment_winner,
+            select_fold_winner,
             finalize_experiment,
             mark_job_failed,
         ],

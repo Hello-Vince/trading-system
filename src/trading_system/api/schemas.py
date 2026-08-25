@@ -159,23 +159,97 @@ class SmaParameterGrid(StrictModel):
         return self
 
 
+class WalkForwardValidation(StrictModel):
+    mode: Literal["walk_forward"]
+    start_date: date
+    end_date: date
+    initial_training_years: int = Field(ge=1)
+    test_years: int = Field(ge=1)
+    step_years: int = Field(ge=1)
+    training_mode: Literal["expanding"] = "expanding"
+
+    @model_validator(mode="after")
+    def validate_configuration(self) -> WalkForwardValidation:
+        if self.end_date <= self.start_date:
+            raise ValueError("end_date must be later than start_date")
+        if self.training_mode != "expanding":
+            raise ValueError("only expanding training_mode is supported")
+        if self.step_years < self.test_years:
+            raise ValueError(
+                "step_years must be at least test_years to prevent overlapping test windows"
+            )
+        return self
+
+
 class ExperimentRequest(StrictModel):
     dataset_id: uuid.UUID
     strategy: Literal["sma_trend_v1"] = "sma_trend_v1"
     symbol: Literal["SPY"] = "SPY"
     parameter_grid: SmaParameterGrid
-    training_window: DateWindow
-    test_window: DateWindow
+    training_window: DateWindow | None = None
+    test_window: DateWindow | None = None
+    validation: WalkForwardValidation | None = None
     selection_metric: Literal["sharpe"] = "sharpe"
     initial_cash: float = Field(default=100_000, gt=0)
     commission_bps: float = Field(default=0, ge=0, le=1000)
     slippage_bps: float = Field(default=5, ge=0, le=1000)
 
     @model_validator(mode="after")
-    def validate_windows(self) -> ExperimentRequest:
-        if self.training_window.end_date >= self.test_window.start_date:
-            raise ValueError("training and test windows must not overlap")
+    def validate_mode(self) -> ExperimentRequest:
+        has_windows = self.training_window is not None and self.test_window is not None
+        has_validation = self.validation is not None
+        if has_windows == has_validation:
+            raise ValueError(
+                "provide exactly one of fixed training/test windows or validation config"
+            )
+        if has_windows:
+            assert self.training_window is not None
+            assert self.test_window is not None
+            if self.training_window.end_date >= self.test_window.start_date:
+                raise ValueError("training and test windows must not overlap")
+        if has_validation:
+            from trading_system.domain.experiments import iter_walk_forward_folds
+
+            assert self.validation is not None
+            folds = iter_walk_forward_folds(
+                start_date=self.validation.start_date,
+                end_date=self.validation.end_date,
+                initial_training_years=self.validation.initial_training_years,
+                test_years=self.validation.test_years,
+                step_years=self.validation.step_years,
+            )
+            if not folds:
+                raise ValueError(
+                    "validation horizon is too short for at least one complete fold"
+                )
+            candidate_count = len(self.parameter_grid.short_windows) * len(
+                self.parameter_grid.long_windows
+            )
+            if candidate_count * len(folds) > 500:
+                raise ValueError("total candidate training runs cannot exceed 500")
         return self
+
+
+class ExperimentFoldCandidateResponse(StrictModel):
+    parameters: dict[str, Any]
+    training_rank: int | None
+    selected: bool
+    training_backtest_id: uuid.UUID
+    training_metrics: dict[str, Any] | None
+
+
+class ExperimentFoldResponse(StrictModel):
+    fold_number: int
+    training_window: DateWindow
+    test_window: DateWindow
+    resolved_training_window: dict[str, Any]
+    resolved_test_window: dict[str, Any]
+    candidates: list[ExperimentFoldCandidateResponse]
+    selected_parameters: dict[str, Any] | None
+    winner_training_backtest_id: uuid.UUID | None
+    winner_test_backtest_id: uuid.UUID | None
+    training_metrics: dict[str, Any] | None
+    test_metrics: dict[str, Any] | None
 
 
 class ExperimentCandidateResponse(StrictModel):
@@ -194,11 +268,14 @@ class ExperimentResponse(StrictModel):
     state: str
     strategy: str
     parameter_grid: dict[str, Any]
-    training_window: DateWindow
-    test_window: DateWindow
+    validation_mode: Literal["fixed", "walk_forward"]
+    validation: dict[str, Any] | None
+    training_window: DateWindow | None
+    test_window: DateWindow | None
     selection_metric: str
     configuration: dict[str, Any]
     candidate_count: int
+    fold_count: int | None
     winner_training_backtest_id: uuid.UUID | None
     winner_test_backtest_id: uuid.UUID | None
     summary: dict[str, Any] | None
@@ -207,4 +284,5 @@ class ExperimentResponse(StrictModel):
 
 
 class ExperimentDetailResponse(ExperimentResponse):
-    candidates: list[ExperimentCandidateResponse]
+    candidates: list[ExperimentCandidateResponse] = Field(default_factory=list)
+    folds: list[ExperimentFoldResponse] = Field(default_factory=list)

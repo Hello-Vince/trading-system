@@ -355,6 +355,56 @@ turnover, and lower window values. Only the frozen winner has a
 `test_backtest_id`; holdout results never participate in ranking. Experiment
 artifacts are `summary.json`, `candidates.parquet`, and `manifest.json`.
 
+### Walk-forward validation
+
+Walk-forward mode uses the same endpoint with a `validation` block instead of
+fixed `training_window` / `test_window`. Each fold ranks every grid candidate on
+an expanding training window, freezes the winner, and evaluates only that
+configuration on the immediately following unseen test window. Combined
+out-of-sample metrics are computed from the stitched daily equity curve, not by
+averaging fold metrics.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/experiments \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-sma-walk-forward-v1' \
+  -d '{
+    "dataset_id":"<dataset-id>",
+    "strategy":"sma_trend_v1",
+    "symbol":"SPY",
+    "parameter_grid":{
+      "short_windows":[20,50,100],
+      "long_windows":[150,200,250]
+    },
+    "validation":{
+      "mode":"walk_forward",
+      "start_date":"2010-01-01",
+      "end_date":"2025-12-31",
+      "initial_training_years":5,
+      "test_years":1,
+      "step_years":1,
+      "training_mode":"expanding"
+    },
+    "initial_cash":100000,
+    "commission_bps":0,
+    "slippage_bps":5
+  }'
+```
+
+The experiment detail response includes a `folds` array with requested and
+resolved train/test dates, candidate rankings, selected parameters, and winner
+backtest IDs. Walk-forward artifacts are `summary.json`, `folds.parquet`,
+`out_of_sample_equity.parquet`, and `manifest.json`. Read `summary.json` for
+combined out-of-sample metrics and per-fold winners; use
+`out_of_sample_equity.parquet` for the stitched equity curve rebased across folds.
+
+> [!WARNING]
+> Parameter search overfits. Expanding walk-forward windows reuse earlier test
+> years as later training data, so folds are not independent. Re-running the
+> same historical span repeatedly is not fresh evidence. Walk-forward validation
+> improves research discipline but does not make a strategy deployable.
+
 ## Stop or reset the local environment
 
 Stop the services while preserving PostgreSQL and MinIO data:

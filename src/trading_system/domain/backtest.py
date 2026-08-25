@@ -39,6 +39,21 @@ class BacktestResult:
     trades: pl.DataFrame
 
 
+def compute_metrics(
+    equities: list[float],
+    *,
+    initial_cash: float,
+    trade_notionals: list[float],
+    exposures: list[float],
+) -> dict[str, float | int]:
+    return _metrics(
+        equities,
+        initial_cash=initial_cash,
+        trade_notionals=trade_notionals,
+        exposures=exposures,
+    )
+
+
 def _metrics(
     equities: list[float],
     *,

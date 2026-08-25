@@ -9,13 +9,11 @@ from temporalio.client import WorkflowExecutionStatus
 
 from trading_system.api.dependencies import CurrentUser, SessionDep, TemporalDep
 from trading_system.api.schemas import JobResponse
-from trading_system.application.repositories import set_job_state
-from trading_system.infrastructure.models import (
-    Backtest,
-    Experiment,
-    ExperimentCandidate,
-    Job,
+from trading_system.application.repositories import (
+    experiment_component_backtest_ids,
+    set_job_state,
 )
+from trading_system.infrastructure.models import Backtest, Experiment, Job
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -119,19 +117,7 @@ async def cancel_job(
         experiment = await session.get(Experiment, job.resource_id)
         if experiment is not None and experiment.state != "ready":
             experiment.state = "cancelled"
-        candidates = (
-            await session.scalars(
-                select(ExperimentCandidate).where(
-                    ExperimentCandidate.experiment_id == job.resource_id
-                )
-            )
-        ).all()
-        backtest_ids = [candidate.training_backtest_id for candidate in candidates]
-        backtest_ids.extend(
-            candidate.test_backtest_id
-            for candidate in candidates
-            if candidate.test_backtest_id is not None
-        )
+        backtest_ids = await experiment_component_backtest_ids(session, job.resource_id)
         if backtest_ids:
             await session.execute(
                 update(Backtest)
