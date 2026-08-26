@@ -10,7 +10,24 @@ from typing import Literal
 from trading_system.domain.broker import BrokerPosition
 from trading_system.domain.releases import ReleaseSnapshot
 
-DeploymentState = Literal["paused"]
+NoTradeReason = Literal[
+    "paused",
+    "holiday",
+    "market_closed",
+    "stale_data",
+    "missing_bars",
+    "unresolved_order",
+    "position_drift",
+    "broker_unavailable",
+    "release_not_approved",
+    "trading_disabled",
+    "spy_not_tradable",
+    "account_blocked",
+    "no_delta",
+    "cancelled",
+]
+
+DeploymentState = Literal["paused", "active"]
 ReconciliationStatus = Literal["clean", "unresolved_order", "position_drift"]
 DecisionOutcome = Literal["previewed", "no_trade", "submitted", "blocked"]
 IntentState = Literal["pending", "submitted", "unknown"]
@@ -193,3 +210,35 @@ def apply_fill_to_expected_qty(
     if side == "buy":
         return expected_qty + filled_qty
     return expected_qty - filled_qty
+
+
+def evaluate_pre_trade_gates(
+    *,
+    trading_mode: str,
+    deployment_state: str,
+    release_state: str,
+    reconciliation_status: ReconciliationStatus,
+    market_open: bool,
+    asset_tradable: bool,
+    account_blocked: bool,
+    order_qty: Decimal | None,
+) -> NoTradeReason | None:
+    if trading_mode == "disabled":
+        return "trading_disabled"
+    if deployment_state != "active":
+        return "paused"
+    if release_state != "approved_for_paper":
+        return "release_not_approved"
+    if reconciliation_status == "unresolved_order":
+        return "unresolved_order"
+    if reconciliation_status == "position_drift":
+        return "position_drift"
+    if not market_open:
+        return "market_closed"
+    if not asset_tradable:
+        return "spy_not_tradable"
+    if account_blocked:
+        return "account_blocked"
+    if order_qty is None:
+        return "no_delta"
+    return None

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -335,6 +335,12 @@ class FakeBrokerGateway:
     def set_positions(self, positions: tuple[BrokerPosition, ...]) -> None:
         self._positions = list(positions)
 
+    def set_clock(self, clock: MarketClock) -> None:
+        self._clock = clock
+
+    def set_calendar(self, calendar: tuple[MarketSession, ...]) -> None:
+        self._calendar = calendar
+
     def _fill_order(self, client_order_id: str) -> BrokerOrder:
         order = self._orders[client_order_id]
         filled = BrokerOrder(
@@ -539,7 +545,8 @@ class AlpacaPaperBroker:
 
 
 def calendar_window(clock: MarketClock) -> tuple[date, date]:
-    start = datetime.now(NEW_YORK).date()
+    execution_date = clock.timestamp.astimezone(NEW_YORK).date()
+    start = execution_date - timedelta(days=14)
     end = clock.next_close.astimezone(NEW_YORK).date()
     return start, end
 

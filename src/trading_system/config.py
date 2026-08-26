@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     trading_mode: Literal["disabled", "paper"] = "disabled"
     alpaca_paper_api_key: SecretStr | None = None
     alpaca_paper_secret_key: SecretStr | None = None
+    paper_daily_schedule_hour: int = Field(default=9, ge=0, le=23)
+    paper_daily_schedule_minute: int = Field(default=35, ge=0, le=59)
     sentry_dsn: str | None = None
 
     @field_validator(
