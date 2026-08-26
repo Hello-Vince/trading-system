@@ -64,7 +64,7 @@ async def create_backtest(
     if dataset is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Dataset is not ready")
     request = payload.model_dump(mode="json")
-    parameters = payload.parameters.model_dump(mode="json")
+    parameters = dict(payload.parameters)
     configuration = {
         "initial_cash": payload.initial_cash,
         "commission_bps": payload.commission_bps,

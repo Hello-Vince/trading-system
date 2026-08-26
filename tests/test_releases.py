@@ -155,3 +155,25 @@ def test_build_execution_from_configuration() -> None:
     )
     assert execution["initial_cash"] == 100_000.0
     assert execution["commission_bps"] == 1.0
+
+
+def test_validate_create_evidence_accepts_donchian_and_rsi() -> None:
+    validate_create_evidence(
+        ready_evidence(
+            strategy_name="donchian_trend_v1",
+            parameters={"symbol": "SPY", "entry_window": 20, "exit_window": 10},
+        )
+    )
+    validate_create_evidence(
+        ready_evidence(
+            strategy_name="rsi_mean_reversion_v1",
+            parameters={
+                "symbol": "SPY",
+                "period": 14,
+                "oversold": 30,
+                "overbought": 70,
+            },
+        )
+    )
+    with pytest.raises(ValueError, match="unsupported strategy"):
+        validate_create_evidence(ready_evidence(strategy_name="unknown_v1"))

@@ -103,13 +103,63 @@ class SmaTrendParameters(StrictModel):
         return self
 
 
+class DonchianTrendParameters(StrictModel):
+    symbol: str = "SPY"
+    entry_window: int = Field(default=20, ge=2, le=500)
+    exit_window: int = Field(default=10, ge=2, le=500)
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> DonchianTrendParameters:
+        self.symbol = self.symbol.strip().upper()
+        if not self.symbol:
+            raise ValueError("symbol is required")
+        if self.exit_window > self.entry_window:
+            raise ValueError("exit_window must not exceed entry_window")
+        return self
+
+
+class RsiMeanReversionParameters(StrictModel):
+    symbol: str = "SPY"
+    period: int = Field(default=14, ge=2, le=100)
+    oversold: int = Field(default=30, ge=1, le=49)
+    overbought: int = Field(default=70, ge=51, le=99)
+
+    @model_validator(mode="after")
+    def validate_thresholds(self) -> RsiMeanReversionParameters:
+        self.symbol = self.symbol.strip().upper()
+        if not self.symbol:
+            raise ValueError("symbol is required")
+        if self.oversold >= self.overbought:
+            raise ValueError("oversold must be less than overbought")
+        return self
+
+
+StrategyName = Literal["sma_trend_v1", "donchian_trend_v1", "rsi_mean_reversion_v1"]
+
+
 class BacktestRequest(StrictModel):
     dataset_id: uuid.UUID
-    strategy: Literal["sma_trend_v1"] = "sma_trend_v1"
-    parameters: SmaTrendParameters = Field(default_factory=SmaTrendParameters)
+    strategy: StrategyName = "sma_trend_v1"
+    parameters: dict[str, Any] = Field(default_factory=dict)
     initial_cash: float = Field(default=100_000, gt=0)
     commission_bps: float = Field(default=0, ge=0, le=1000)
     slippage_bps: float = Field(default=5, ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def validate_parameters(self) -> BacktestRequest:
+        if self.strategy == "sma_trend_v1":
+            self.parameters = SmaTrendParameters.model_validate(
+                self.parameters
+            ).model_dump(mode="json")
+        elif self.strategy == "donchian_trend_v1":
+            self.parameters = DonchianTrendParameters.model_validate(
+                self.parameters
+            ).model_dump(mode="json")
+        else:
+            self.parameters = RsiMeanReversionParameters.model_validate(
+                self.parameters
+            ).model_dump(mode="json")
+        return self
 
 
 class BacktestResponse(StrictModel):
@@ -160,6 +210,64 @@ class SmaParameterGrid(StrictModel):
         return self
 
 
+EntryWindow = Annotated[int, Field(ge=2, le=500)]
+ExitWindow = Annotated[int, Field(ge=2, le=500)]
+
+
+class DonchianParameterGrid(StrictModel):
+    entry_windows: list[EntryWindow] = Field(min_length=1)
+    exit_windows: list[ExitWindow] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> DonchianParameterGrid:
+        self.entry_windows = sorted(set(self.entry_windows))
+        self.exit_windows = sorted(set(self.exit_windows))
+        if len(self.entry_windows) * len(self.exit_windows) > 100:
+            raise ValueError("parameter grid cannot exceed 100 candidates")
+        invalid = [
+            (entry, exit_)
+            for entry in self.entry_windows
+            for exit_ in self.exit_windows
+            if exit_ > entry
+        ]
+        if invalid:
+            raise ValueError("every exit window must not exceed every entry window")
+        return self
+
+
+RsiPeriod = Annotated[int, Field(ge=2, le=100)]
+OversoldLevel = Annotated[int, Field(ge=1, le=49)]
+OverboughtLevel = Annotated[int, Field(ge=51, le=99)]
+
+
+class RsiParameterGrid(StrictModel):
+    periods: list[RsiPeriod] = Field(min_length=1)
+    oversold_levels: list[OversoldLevel] = Field(min_length=1)
+    overbought_levels: list[OverboughtLevel] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> RsiParameterGrid:
+        self.periods = sorted(set(self.periods))
+        self.oversold_levels = sorted(set(self.oversold_levels))
+        self.overbought_levels = sorted(set(self.overbought_levels))
+        if (
+            len(self.periods) * len(self.oversold_levels) * len(self.overbought_levels)
+            > 100
+        ):
+            raise ValueError("parameter grid cannot exceed 100 candidates")
+        invalid = [
+            (oversold, overbought)
+            for oversold in self.oversold_levels
+            for overbought in self.overbought_levels
+            if oversold >= overbought
+        ]
+        if invalid:
+            raise ValueError(
+                "every oversold level must be less than every overbought level"
+            )
+        return self
+
+
 class WalkForwardValidation(StrictModel):
     mode: Literal["walk_forward"]
     start_date: date
@@ -184,9 +292,9 @@ class WalkForwardValidation(StrictModel):
 
 class ExperimentRequest(StrictModel):
     dataset_id: uuid.UUID
-    strategy: Literal["sma_trend_v1"] = "sma_trend_v1"
+    strategy: StrategyName = "sma_trend_v1"
     symbol: Literal["SPY"] = "SPY"
-    parameter_grid: SmaParameterGrid
+    parameter_grid: dict[str, Any]
     training_window: DateWindow | None = None
     test_window: DateWindow | None = None
     validation: WalkForwardValidation | None = None
@@ -197,6 +305,19 @@ class ExperimentRequest(StrictModel):
 
     @model_validator(mode="after")
     def validate_mode(self) -> ExperimentRequest:
+        if self.strategy == "sma_trend_v1":
+            self.parameter_grid = SmaParameterGrid.model_validate(
+                self.parameter_grid
+            ).model_dump(mode="json")
+        elif self.strategy == "donchian_trend_v1":
+            self.parameter_grid = DonchianParameterGrid.model_validate(
+                self.parameter_grid
+            ).model_dump(mode="json")
+        else:
+            self.parameter_grid = RsiParameterGrid.model_validate(
+                self.parameter_grid
+            ).model_dump(mode="json")
+
         has_windows = self.training_window is not None and self.test_window is not None
         has_validation = self.validation is not None
         if has_windows == has_validation:
@@ -210,6 +331,7 @@ class ExperimentRequest(StrictModel):
                 raise ValueError("training and test windows must not overlap")
         if has_validation:
             from trading_system.domain.experiments import iter_walk_forward_folds
+            from trading_system.domain.strategies import candidate_count
 
             assert self.validation is not None
             folds = iter_walk_forward_folds(
@@ -223,10 +345,8 @@ class ExperimentRequest(StrictModel):
                 raise ValueError(
                     "validation horizon is too short for at least one complete fold"
                 )
-            candidate_count = len(self.parameter_grid.short_windows) * len(
-                self.parameter_grid.long_windows
-            )
-            if candidate_count * len(folds) > 500:
+            total_candidates = candidate_count(self.strategy, self.parameter_grid)
+            if total_candidates * len(folds) > 500:
                 raise ValueError("total candidate training runs cannot exceed 500")
         return self
 

@@ -38,7 +38,12 @@ from trading_system.domain.experiments import (
 )
 from trading_system.domain.interfaces import MarketDataRequest
 from trading_system.domain.observability import sanitize_error_message
-from trading_system.domain.strategies import BuiltinStrategyRegistry
+from trading_system.domain.strategies import (
+    BuiltinStrategyRegistry,
+    expand_strategy_grid,
+    max_warmup_bars,
+    selection_frequency_key,
+)
 from trading_system.infrastructure.database import Database
 from trading_system.infrastructure.market_data import AlpacaMarketDataProvider
 from trading_system.infrastructure.models import (
@@ -292,6 +297,91 @@ def _window_dict(value: Any) -> dict[str, Any]:
     }
 
 
+def _manifest_tie_breakers(strategy_name: str) -> list[str]:
+    base = ["smaller_max_drawdown_magnitude", "lower_turnover", "strategy_name"]
+    if strategy_name == "sma_trend_v1":
+        return [*base, "lower_short_window", "lower_long_window"]
+    if strategy_name == "donchian_trend_v1":
+        return [*base, "lower_entry_window", "lower_exit_window"]
+    if strategy_name == "rsi_mean_reversion_v1":
+        return [
+            *base,
+            "lower_period",
+            "lower_oversold",
+            "lower_overbought",
+        ]
+    raise ValueError(f"unsupported strategy: {strategy_name}")
+
+
+def _candidate_parquet_row(
+    strategy_name: str,
+    *,
+    rank: int | None,
+    parameters: dict[str, Any],
+    training_backtest_id: uuid.UUID,
+    selected: bool,
+    metrics: dict[str, Any],
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "rank": rank,
+        "training_backtest_id": str(training_backtest_id),
+        "selected": selected,
+        "total_return": float(metrics["total_return"]),
+        "cagr": float(metrics["cagr"]),
+        "sharpe": float(metrics["sharpe"]),
+        "max_drawdown": float(metrics["max_drawdown"]),
+        "turnover": float(metrics["turnover"]),
+        "trade_count": int(metrics["trade_count"]),
+    }
+    if strategy_name == "sma_trend_v1":
+        row["short_window"] = int(parameters["short_window"])
+        row["long_window"] = int(parameters["long_window"])
+    elif strategy_name == "donchian_trend_v1":
+        row["entry_window"] = int(parameters["entry_window"])
+        row["exit_window"] = int(parameters["exit_window"])
+    else:
+        row["period"] = int(parameters["period"])
+        row["oversold"] = int(parameters["oversold"])
+        row["overbought"] = int(parameters["overbought"])
+    return row
+
+
+def _fold_parquet_row(
+    strategy_name: str,
+    *,
+    fold: ExperimentFold,
+    train_metrics: dict[str, Any],
+    test_metrics: dict[str, Any],
+) -> dict[str, Any]:
+    if fold.selected_parameters is None:
+        raise ValueError("fold selected parameters are missing")
+    row: dict[str, Any] = {
+        "fold_number": fold.fold_number,
+        "requested_train_start": fold.requested_train_start,
+        "requested_train_end": fold.requested_train_end,
+        "requested_test_start": fold.requested_test_start,
+        "requested_test_end": fold.requested_test_end,
+        "winner_training_backtest_id": str(fold.winner_training_backtest_id),
+        "winner_test_backtest_id": str(fold.winner_test_backtest_id),
+        "training_sharpe": float(train_metrics["sharpe"]),
+        "training_max_drawdown": float(train_metrics["max_drawdown"]),
+        "test_sharpe": float(test_metrics["sharpe"]),
+        "test_max_drawdown": float(test_metrics["max_drawdown"]),
+        "test_total_return": float(test_metrics["total_return"]),
+    }
+    if strategy_name == "sma_trend_v1":
+        row["selected_short_window"] = int(fold.selected_parameters["short_window"])
+        row["selected_long_window"] = int(fold.selected_parameters["long_window"])
+    elif strategy_name == "donchian_trend_v1":
+        row["selected_entry_window"] = int(fold.selected_parameters["entry_window"])
+        row["selected_exit_window"] = int(fold.selected_parameters["exit_window"])
+    else:
+        row["selected_period"] = int(fold.selected_parameters["period"])
+        row["selected_oversold"] = int(fold.selected_parameters["oversold"])
+        row["selected_overbought"] = int(fold.selected_parameters["overbought"])
+    return row
+
+
 async def _training_children(
     session: Any, experiment_id: uuid.UUID
 ) -> list[dict[str, str]]:
@@ -389,6 +479,7 @@ async def prepare_experiment(input: JobWorkflowInput) -> dict[str, Any]:
         test_start = experiment.test_start
         test_end = experiment.test_end
         parameter_grid = dict(experiment.parameter_grid)
+        strategy_name = experiment.strategy_name
         await set_job_state(session, job_id, state="running", stage="validating")
         experiment.state = "running"
         await session.commit()
@@ -397,7 +488,7 @@ async def prepare_experiment(input: JobWorkflowInput) -> dict[str, Any]:
     raw = await asyncio.to_thread(store.get_bytes, f"{dataset_prefix}/bars.parquet")
     bars = bars_from_bytes(raw, "parquet")
     grid = parameter_grid
-    max_warmup = max(int(value) for value in grid["long_windows"])
+    max_warmup = max_warmup_bars(strategy_name, grid)
 
     if validation_mode == "fixed":
         if (
@@ -431,62 +522,56 @@ async def prepare_experiment(input: JobWorkflowInput) -> dict[str, Any]:
                     raise ValueError("experiment resource disappeared")
                 if stored.training_start is None or stored.training_end is None:
                     raise ValueError("fixed experiment requires training window dates")
-                ordinal = 0
-                for short_window in grid["short_windows"]:
-                    for long_window in grid["long_windows"]:
-                        parameters = {
-                            "symbol": "SPY",
-                            "short_window": int(short_window),
-                            "long_window": int(long_window),
-                        }
-                        configuration = {
-                            **dict(stored.configuration),
-                            "evaluation_start": stored.training_start.isoformat(),
-                            "evaluation_end": stored.training_end.isoformat(),
-                        }
-                        backtest = Backtest(
-                            id=uuid.uuid4(),
-                            owner_id=stored.owner_id,
-                            dataset_id=stored.dataset_id,
-                            state="pending",
-                            strategy_name=stored.strategy_name,
-                            strategy_parameters=parameters,
-                            configuration=configuration,
-                            metrics=None,
-                            object_prefix=None,
-                        )
-                        child_job_id = uuid.uuid4()
-                        payload = {
-                            "dataset_id": str(stored.dataset_id),
-                            "strategy": stored.strategy_name,
-                            "parameters": parameters,
-                            **configuration,
-                        }
-                        child_job = Job(
-                            id=child_job_id,
-                            owner_id=stored.owner_id,
-                            kind="backtest",
-                            state="queued",
-                            stage="queued",
-                            workflow_id=f"backtest-{child_job_id}",
-                            resource_id=backtest.id,
-                            request_payload=payload,
-                            request_hash=request_digest(payload),
-                            idempotency_key=None,
-                            error_code=None,
-                            error_message=None,
-                        )
-                        candidate = ExperimentCandidate(
-                            experiment_id=stored.id,
-                            ordinal=ordinal,
-                            parameters=parameters,
-                            training_backtest_id=backtest.id,
-                            training_rank=None,
-                            selected=False,
-                            test_backtest_id=None,
-                        )
-                        session.add_all([backtest, child_job, candidate])
-                        ordinal += 1
+                for ordinal, parameters in enumerate(
+                    expand_strategy_grid(stored.strategy_name, grid)
+                ):
+                    configuration = {
+                        **dict(stored.configuration),
+                        "evaluation_start": stored.training_start.isoformat(),
+                        "evaluation_end": stored.training_end.isoformat(),
+                    }
+                    backtest = Backtest(
+                        id=uuid.uuid4(),
+                        owner_id=stored.owner_id,
+                        dataset_id=stored.dataset_id,
+                        state="pending",
+                        strategy_name=stored.strategy_name,
+                        strategy_parameters=parameters,
+                        configuration=configuration,
+                        metrics=None,
+                        object_prefix=None,
+                    )
+                    child_job_id = uuid.uuid4()
+                    payload = {
+                        "dataset_id": str(stored.dataset_id),
+                        "strategy": stored.strategy_name,
+                        "parameters": parameters,
+                        **configuration,
+                    }
+                    child_job = Job(
+                        id=child_job_id,
+                        owner_id=stored.owner_id,
+                        kind="backtest",
+                        state="queued",
+                        stage="queued",
+                        workflow_id=f"backtest-{child_job_id}",
+                        resource_id=backtest.id,
+                        request_payload=payload,
+                        request_hash=request_digest(payload),
+                        idempotency_key=None,
+                        error_code=None,
+                        error_message=None,
+                    )
+                    candidate = ExperimentCandidate(
+                        experiment_id=stored.id,
+                        ordinal=ordinal,
+                        parameters=parameters,
+                        training_backtest_id=backtest.id,
+                        training_rank=None,
+                        selected=False,
+                        test_backtest_id=None,
+                    )
+                    session.add_all([backtest, child_job, candidate])
                 await set_job_state(
                     session, job_id, state="running", stage="training_candidates"
                 )
@@ -566,62 +651,56 @@ async def prepare_fold_training(input: FoldWorkflowInput) -> dict[str, Any]:
         if children:
             return {"training_backtests": children}
         grid = dict(experiment.parameter_grid)
-        ordinal = 0
-        for short_window in grid["short_windows"]:
-            for long_window in grid["long_windows"]:
-                parameters = {
-                    "symbol": "SPY",
-                    "short_window": int(short_window),
-                    "long_window": int(long_window),
-                }
-                configuration = {
-                    **dict(experiment.configuration),
-                    "evaluation_start": fold.requested_train_start.isoformat(),
-                    "evaluation_end": fold.requested_train_end.isoformat(),
-                }
-                backtest = Backtest(
-                    id=uuid.uuid4(),
-                    owner_id=experiment.owner_id,
-                    dataset_id=experiment.dataset_id,
-                    state="pending",
-                    strategy_name=experiment.strategy_name,
-                    strategy_parameters=parameters,
-                    configuration=configuration,
-                    metrics=None,
-                    object_prefix=None,
-                )
-                child_job_id = uuid.uuid4()
-                payload = {
-                    "dataset_id": str(experiment.dataset_id),
-                    "strategy": experiment.strategy_name,
-                    "parameters": parameters,
-                    **configuration,
-                }
-                child_job = Job(
-                    id=child_job_id,
-                    owner_id=experiment.owner_id,
-                    kind="backtest",
-                    state="queued",
-                    stage="queued",
-                    workflow_id=f"backtest-{child_job_id}",
-                    resource_id=backtest.id,
-                    request_payload=payload,
-                    request_hash=request_digest(payload),
-                    idempotency_key=None,
-                    error_code=None,
-                    error_message=None,
-                )
-                candidate = ExperimentFoldCandidate(
-                    experiment_id=experiment_id,
-                    fold_number=fold_number,
-                    ordinal=ordinal,
-                    parameters=parameters,
-                    training_backtest_id=backtest.id,
-                    training_rank=None,
-                    selected=False,
-                )
-                session.add_all([backtest, child_job, candidate])
-                ordinal += 1
+        for ordinal, parameters in enumerate(
+            expand_strategy_grid(experiment.strategy_name, grid)
+        ):
+            configuration = {
+                **dict(experiment.configuration),
+                "evaluation_start": fold.requested_train_start.isoformat(),
+                "evaluation_end": fold.requested_train_end.isoformat(),
+            }
+            backtest = Backtest(
+                id=uuid.uuid4(),
+                owner_id=experiment.owner_id,
+                dataset_id=experiment.dataset_id,
+                state="pending",
+                strategy_name=experiment.strategy_name,
+                strategy_parameters=parameters,
+                configuration=configuration,
+                metrics=None,
+                object_prefix=None,
+            )
+            child_job_id = uuid.uuid4()
+            payload = {
+                "dataset_id": str(experiment.dataset_id),
+                "strategy": experiment.strategy_name,
+                "parameters": parameters,
+                **configuration,
+            }
+            child_job = Job(
+                id=child_job_id,
+                owner_id=experiment.owner_id,
+                kind="backtest",
+                state="queued",
+                stage="queued",
+                workflow_id=f"backtest-{child_job_id}",
+                resource_id=backtest.id,
+                request_payload=payload,
+                request_hash=request_digest(payload),
+                idempotency_key=None,
+                error_code=None,
+                error_message=None,
+            )
+            candidate = ExperimentFoldCandidate(
+                experiment_id=experiment_id,
+                fold_number=fold_number,
+                ordinal=ordinal,
+                parameters=parameters,
+                training_backtest_id=backtest.id,
+                training_rank=None,
+                selected=False,
+            )
+            session.add_all([backtest, child_job, candidate])
         await set_job_state(
             session,
             job_id,
@@ -667,6 +746,7 @@ async def select_fold_winner(input: FoldWorkflowInput) -> dict[str, Any]:
             ranking_input.append(
                 {
                     "ordinal": candidate.ordinal,
+                    "strategy_name": experiment.strategy_name,
                     "parameters": candidate.parameters,
                     "metrics": backtest.metrics,
                 }
@@ -774,6 +854,7 @@ async def select_experiment_winner(input: JobWorkflowInput) -> dict[str, Any]:
             ranking_input.append(
                 {
                     "ordinal": candidate.ordinal,
+                    "strategy_name": experiment.strategy_name,
                     "parameters": candidate.parameters,
                     "metrics": backtest.metrics,
                 }
@@ -998,28 +1079,12 @@ async def finalize_experiment(input: ExperimentFinalizeInput) -> dict[str, Any]:
                 train_metrics = winner_training.metrics["strategy"]
                 test_metrics = winner_test.metrics["strategy"]
                 fold_rows.append(
-                    {
-                        "fold_number": fold.fold_number,
-                        "requested_train_start": fold.requested_train_start,
-                        "requested_train_end": fold.requested_train_end,
-                        "requested_test_start": fold.requested_test_start,
-                        "requested_test_end": fold.requested_test_end,
-                        "selected_short_window": int(
-                            fold.selected_parameters["short_window"]  # type: ignore[index]
-                        ),
-                        "selected_long_window": int(
-                            fold.selected_parameters["long_window"]  # type: ignore[index]
-                        ),
-                        "winner_training_backtest_id": str(
-                            fold.winner_training_backtest_id
-                        ),
-                        "winner_test_backtest_id": str(fold.winner_test_backtest_id),
-                        "training_sharpe": float(train_metrics["sharpe"]),
-                        "training_max_drawdown": float(train_metrics["max_drawdown"]),
-                        "test_sharpe": float(test_metrics["sharpe"]),
-                        "test_max_drawdown": float(test_metrics["max_drawdown"]),
-                        "test_total_return": float(test_metrics["total_return"]),
-                    }
+                    _fold_parquet_row(
+                        experiment.strategy_name,
+                        fold=fold,
+                        train_metrics=train_metrics,
+                        test_metrics=test_metrics,
+                    )
                 )
             combined = compute_combined_oos_metrics(
                 equity_curves,
@@ -1034,9 +1099,8 @@ async def finalize_experiment(input: ExperimentFinalizeInput) -> dict[str, Any]:
             for fold in folds:
                 if fold.selected_parameters is None:
                     raise ValueError("fold selected parameters are missing")
-                key = (
-                    f"{fold.selected_parameters['short_window']}/"
-                    f"{fold.selected_parameters['long_window']}"
+                key = selection_frequency_key(
+                    experiment.strategy_name, fold.selected_parameters
                 )
                 selection_frequency[key] = selection_frequency.get(key, 0) + 1
             summary = {
@@ -1060,12 +1124,7 @@ async def finalize_experiment(input: ExperimentFinalizeInput) -> dict[str, Any]:
                 "configuration": experiment.configuration,
                 "selection": {
                     "metric": "sharpe",
-                    "tie_breakers": [
-                        "smaller_max_drawdown_magnitude",
-                        "lower_turnover",
-                        "lower_short_window",
-                        "lower_long_window",
-                    ],
+                    "tie_breakers": _manifest_tie_breakers(experiment.strategy_name),
                     "holdout_policy": "winner_only",
                 },
                 "execution": "signal_on_completed_close_fill_next_open",
@@ -1140,19 +1199,14 @@ async def finalize_experiment(input: ExperimentFinalizeInput) -> dict[str, Any]:
                 raise ValueError("training metrics are missing")
             metrics = training.metrics["strategy"]
             candidate_rows.append(
-                {
-                    "rank": candidate.training_rank,
-                    "short_window": int(candidate.parameters["short_window"]),
-                    "long_window": int(candidate.parameters["long_window"]),
-                    "training_backtest_id": str(candidate.training_backtest_id),
-                    "selected": candidate.selected,
-                    "total_return": float(metrics["total_return"]),
-                    "cagr": float(metrics["cagr"]),
-                    "sharpe": float(metrics["sharpe"]),
-                    "max_drawdown": float(metrics["max_drawdown"]),
-                    "turnover": float(metrics["turnover"]),
-                    "trade_count": int(metrics["trade_count"]),
-                }
+                _candidate_parquet_row(
+                    experiment.strategy_name,
+                    rank=candidate.training_rank,
+                    parameters=candidate.parameters,
+                    training_backtest_id=candidate.training_backtest_id,
+                    selected=candidate.selected,
+                    metrics=metrics,
+                )
             )
             component_ids.append(
                 {
@@ -1190,12 +1244,7 @@ async def finalize_experiment(input: ExperimentFinalizeInput) -> dict[str, Any]:
             "configuration": experiment.configuration,
             "selection": {
                 "metric": "sharpe",
-                "tie_breakers": [
-                    "smaller_max_drawdown_magnitude",
-                    "lower_turnover",
-                    "lower_short_window",
-                    "lower_long_window",
-                ],
+                "tie_breakers": _manifest_tie_breakers(experiment.strategy_name),
                 "holdout_policy": "winner_only",
             },
             "execution": "signal_on_completed_close_fill_next_open",

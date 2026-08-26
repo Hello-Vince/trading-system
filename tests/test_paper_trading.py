@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from trading_system.application.paper_trading import _signal_from_bars
 from trading_system.domain.broker import BrokerPosition, PaperMarketOrderRequest
 from trading_system.domain.paper_trading import (
     DecisionInputs,
@@ -16,7 +17,9 @@ from trading_system.domain.paper_trading import (
     is_terminal_order_status,
     map_provider_order_status,
     spy_position_qty,
+    validate_release_snapshot,
 )
+from trading_system.domain.releases import ReleaseSnapshot
 from trading_system.infrastructure.broker import FakeBrokerGateway
 
 
@@ -238,3 +241,70 @@ def test_fake_broker_position_drift_helper() -> None:
         )
     )
     assert spy_position_qty(gateway.list_positions()) == Decimal("99")
+
+
+def test_validate_release_snapshot_accepts_supported_strategies() -> None:
+    validate_release_snapshot(
+        ReleaseSnapshot(
+            strategy_name="donchian_trend_v1",
+            strategy_version="v1",
+            symbol="SPY",
+            parameters={"symbol": "SPY", "entry_window": 20, "exit_window": 10},
+            dataset_id=uuid.uuid4(),
+            dataset_content_sha256="abc",
+            experiment_id=uuid.uuid4(),
+            experiment_object_prefix="owners/x/experiments/y",
+            fold_number=1,
+            candidate_ordinal=0,
+            training_backtest_id=uuid.uuid4(),
+            selected_in_fold=True,
+            execution={"model": "signal_on_completed_close_fill_next_open"},
+            software_version="0.1.0",
+        )
+    )
+    with pytest.raises(ValueError, match="unsupported strategy"):
+        validate_release_snapshot(
+            ReleaseSnapshot(
+                strategy_name="unknown_v1",
+                strategy_version="v1",
+                symbol="SPY",
+                parameters={"symbol": "SPY"},
+                dataset_id=uuid.uuid4(),
+                dataset_content_sha256="abc",
+                experiment_id=uuid.uuid4(),
+                experiment_object_prefix="owners/x/experiments/y",
+                fold_number=1,
+                candidate_ordinal=0,
+                training_backtest_id=uuid.uuid4(),
+                selected_in_fold=True,
+                execution={"model": "signal_on_completed_close_fill_next_open"},
+                software_version="0.1.0",
+            )
+        )
+
+
+def test_signal_from_bars_uses_registry_parameters() -> None:
+    from datetime import timedelta
+
+    import polars as pl
+
+    bars = pl.DataFrame(
+        {
+            "symbol": ["SPY"] * 6,
+            "session_date": [date(2024, 1, 1) + timedelta(days=i) for i in range(6)],
+            "open": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0],
+            "high": [101.0, 102.0, 103.0, 104.0, 105.0, 106.0],
+            "low": [99.0, 100.0, 101.0, 102.0, 103.0, 104.0],
+            "close": [100.5, 101.5, 102.5, 103.5, 104.5, 105.5],
+            "volume": [1000] * 6,
+        }
+    )
+    signal_long, as_of_session, sizing_price = _signal_from_bars(
+        bars,
+        strategy_name="sma_trend_v1",
+        parameters={"symbol": "SPY", "short_window": 2, "long_window": 3},
+        symbol="SPY",
+    )
+    assert as_of_session == date(2024, 1, 6)
+    assert signal_long is True
+    assert sizing_price == Decimal("105.5")

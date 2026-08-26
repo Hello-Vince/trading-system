@@ -157,7 +157,11 @@ def resolve_walk_forward_folds(
 
 
 def rank_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    def key(candidate: Mapping[str, Any]) -> tuple[float, float, float, int, int]:
+    from trading_system.domain.strategies import ranking_tiebreak
+
+    def key(
+        candidate: Mapping[str, Any],
+    ) -> tuple[float, float, float, str, tuple[Any, ...]]:
         parameters = candidate["parameters"]
         metrics = candidate["metrics"]["strategy"]
         sharpe = float(metrics["sharpe"])
@@ -165,12 +169,13 @@ def rank_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[Mapping[str
         turnover = float(metrics["turnover"])
         if not all(math.isfinite(value) for value in (sharpe, drawdown, turnover)):
             raise ValueError("candidate ranking metrics must be finite")
+        strategy_name = str(candidate.get("strategy_name", "sma_trend_v1"))
         return (
             -sharpe,
             abs(drawdown),
             turnover,
-            int(parameters["short_window"]),
-            int(parameters["long_window"]),
+            strategy_name,
+            ranking_tiebreak(strategy_name, parameters),
         )
 
     return sorted(candidates, key=key)
