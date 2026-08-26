@@ -21,6 +21,7 @@ EXPOSE 8000
 
 FROM app AS test
 COPY --chown=app:app tests ./tests
+COPY --chown=app:app scripts ./scripts
 RUN uv sync --frozen --all-groups
 CMD ["pytest"]
 
