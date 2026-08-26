@@ -220,7 +220,8 @@ async def _retry_after_crash(
     gateway: FakeBrokerGateway,
     market_data: FakeMarketDataProvider,
 ) -> dict[str, str]:
-    workflow_id = f"paper-decision-{deployment.id}-2026-01-15"
+    deployment_id = deployment.id
+    workflow_id = f"paper-decision-{deployment_id}-2026-01-15"
     with pytest.raises(RuntimeError, match="injected crash"):
         await run_daily_paper_session(
             session,
@@ -228,7 +229,7 @@ async def _retry_after_crash(
             gateway,
             market_data,
             _settings(),
-            deployment_id=deployment.id,
+            deployment_id=deployment_id,
             trigger="manual",
             workflow_id=workflow_id,
         )
@@ -239,7 +240,7 @@ async def _retry_after_crash(
         gateway,
         market_data,
         _settings(),
-        deployment_id=deployment.id,
+        deployment_id=deployment_id,
         trigger="manual",
         workflow_id=workflow_id,
     )
@@ -294,6 +295,7 @@ async def test_restart_after_decision_before_submit_reuses_decision(
     session: AsyncSession,
 ) -> None:
     deployment = await _seed(session)
+    deployment_id = deployment.id
     gateway = _gateway(date(2026, 1, 15), crash_on_call={"get_clock": 2})
     market_data = FakeMarketDataProvider(
         _bars_frame().filter(pl.col("session_date") >= date(2026, 1, 14))
@@ -302,7 +304,7 @@ async def test_restart_after_decision_before_submit_reuses_decision(
     decisions = (
         await session.scalars(
             select(TradingDecision).where(
-                TradingDecision.deployment_id == deployment.id
+                TradingDecision.deployment_id == deployment_id
             )
         )
     ).all()
@@ -368,6 +370,7 @@ async def test_restart_during_final_reconcile_does_not_duplicate_orders(
     session: AsyncSession,
 ) -> None:
     deployment = await _seed(session)
+    deployment_id = deployment.id
     gateway = _gateway(date(2026, 1, 15), crash_on_call={"list_positions": 4})
     market_data = FakeMarketDataProvider(
         _bars_frame().filter(pl.col("session_date") >= date(2026, 1, 14))
@@ -378,7 +381,7 @@ async def test_restart_during_final_reconcile_does_not_duplicate_orders(
     decisions = (
         await session.scalars(
             select(TradingDecision).where(
-                TradingDecision.deployment_id == deployment.id
+                TradingDecision.deployment_id == deployment_id
             )
         )
     ).all()

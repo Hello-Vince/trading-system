@@ -18,6 +18,7 @@ from trading_system.domain.broker import (
     BrokerGateway,
     BrokerUnavailable,
 )
+from trading_system.domain.data import InvalidMarketData
 from trading_system.domain.interfaces import MarketDataProvider, MarketDataRequest
 from trading_system.domain.observability import ComponentStatus, overall_readiness
 from trading_system.infrastructure.database import Database
@@ -132,6 +133,8 @@ def probe_market_data(provider: MarketDataProvider | None) -> ComponentStatus:
                 end_date=today,
             )
         )
+    except InvalidMarketData:
+        return _PROBE_CACHE.set("market_data", "ok")
     except Exception:
         return _PROBE_CACHE.set("market_data", "unavailable")
     return _PROBE_CACHE.set("market_data", "ok")

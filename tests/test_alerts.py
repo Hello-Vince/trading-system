@@ -127,7 +127,11 @@ def _store_with_bars(bars: pl.DataFrame) -> MagicMock:
 async def _seed(
     session: AsyncSession, *, state: str = "active"
 ) -> tuple[User, PaperDeployment]:
-    owner = User(id=uuid.uuid4(), email="owner@example.com", password_hash="hash")
+    owner = User(
+        id=uuid.uuid4(),
+        email=f"owner-{uuid.uuid4().hex[:12]}@example.com",
+        password_hash="hash",
+    )
     dataset = Dataset(
         id=uuid.uuid4(),
         owner_id=owner.id,
@@ -169,8 +173,9 @@ async def _seed(
         reconciliation_status="clean",
         request_hash="hash",
     )
-    kill_switch = KillSwitch(id=1, engaged=False)
-    session.add_all([owner, dataset, release, deployment, kill_switch])
+    session.add_all([owner, dataset, release, deployment])
+    if await session.get(KillSwitch, 1) is None:
+        session.add(KillSwitch(id=1, engaged=False))
     await session.flush()
     policy = RiskPolicy(
         id=uuid.uuid4(),
@@ -249,7 +254,6 @@ async def test_stale_data_and_broker_outage_alerts(session: AsyncSession) -> Non
     kinds = {alert.kind for alert in recorder.alerts}
     assert "stale_data" in kinds
 
-    _owner2, deployment2 = await _seed(session)
     outage = RecordingAlertSink()
     await run_daily_paper_session(
         session,
@@ -257,9 +261,9 @@ async def test_stale_data_and_broker_outage_alerts(session: AsyncSession) -> Non
         _gateway(date(2026, 1, 15), failures={"get_clock": "timeout"}),
         None,
         _settings(),
-        deployment_id=deployment2.id,
+        deployment_id=deployment.id,
         trigger="manual",
-        workflow_id=f"paper-decision-{deployment2.id}-2026-01-15",
+        workflow_id=f"paper-decision-{deployment.id}-outage",
         alert_sinks=(outage,),
     )
     assert any(alert.kind == "broker_outage" for alert in outage.alerts)
@@ -403,6 +407,7 @@ async def test_alert_replay_is_idempotent_and_sink_failure_is_isolated(
 @pytest.mark.asyncio
 async def test_ops_metrics_requires_auth(session: AsyncSession) -> None:
     app = FastAPI()
+    app.state.settings = _settings()
     app.include_router(ops_router, prefix="/api/v1")
 
     async def override_session() -> AsyncSession:
@@ -435,6 +440,7 @@ async def test_ops_metrics_and_alerts_for_owner(session: AsyncSession) -> None:
         alert_sinks=(recorder,),
     )
     app = FastAPI()
+    app.state.settings = _settings()
     app.include_router(ops_router, prefix="/api/v1")
 
     async def override_session() -> AsyncSession:

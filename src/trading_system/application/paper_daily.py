@@ -66,6 +66,7 @@ from trading_system.domain.risk import RiskEvaluationContext
 from trading_system.infrastructure.broker import calendar_window
 from trading_system.infrastructure.models import (
     Dataset,
+    OrderIntent,
     PaperDeployment,
     PaperDeploymentEvent,
     StrategyRelease,
@@ -580,6 +581,24 @@ async def run_daily_paper_session(
     if existing is not None and existing.outcome == "submitted":
         await session.flush()
         return {"decision_id": str(existing.id), "outcome": existing.outcome}
+    if existing is not None:
+        existing_intent = await session.scalar(
+            select(OrderIntent).where(OrderIntent.decision_id == existing.id)
+        )
+        if existing_intent is not None:
+            bind_trading_context(decision_id=existing.id, intent_id=existing_intent.id)
+            decision, _, _ = await submit_trading_decision(
+                session,
+                gateway,
+                settings,
+                owner_id=deployment.owner_id,
+                deployment_id=deployment.id,
+                decision_id=existing.id,
+                payload={},
+                idempotency_key=workflow_id,
+            )
+            await session.flush()
+            return {"decision_id": str(decision.id), "outcome": decision.outcome}
 
     release_bars = await _load_bars_for_release(session, store, release)
     dataset = await session.get(Dataset, release.dataset_id)
