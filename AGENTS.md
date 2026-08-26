@@ -37,10 +37,11 @@ not in git.
 ## Cursor Cloud specific instructions
 
 Cloud agents run on Ubuntu, not the Windows laptop. Use `uv` and Docker from
-this Linux VM. `.cursor/environment.json` installs deps with
-`uv sync --all-groups` during a Build and starts the Docker daemon with
-`sudo service docker start` at agent start. Compose is required for the API,
-worker, PostgreSQL, Temporal, and MinIO.
+this Linux VM. `.cursor/environment.json` runs `scripts/cursor-cloud-install.sh`
+during a Build (installs `uv` 0.12.5 into `/usr/local/bin`, Python 3.14, Docker
+Compose if missing, then `uv sync --frozen --all-groups`) and starts the Docker
+daemon with `sudo service docker start` at agent start. Compose is required for
+the API, worker, PostgreSQL, Temporal, and MinIO.
 
 After Docker is up, verify changes with:
 

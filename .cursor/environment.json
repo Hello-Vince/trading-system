@@ -1,5 +1,5 @@
 {
   "name": "trading-system",
-  "install": "uv sync --all-groups",
+  "install": "bash scripts/cursor-cloud-install.sh",
   "start": "sudo service docker start"
 }
