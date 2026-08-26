@@ -353,7 +353,7 @@ emergency controls. Do not add live trading.
 
 ## Milestone 6 — Operational readiness and recovery
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 
