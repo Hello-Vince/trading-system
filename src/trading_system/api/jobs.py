@@ -60,6 +60,14 @@ async def reconcile(job: Job, session: SessionDep, temporal: TemporalDep) -> Job
         await set_job_state(session, job.id, state=mapped[0], stage=mapped[1])
         await session.commit()
         await session.refresh(job)
+    elif job.kind == "paper_decision" and description.status is not None:
+        if (
+            description.status == WorkflowExecutionStatus.RUNNING
+            and job.state == "queued"
+        ):
+            await set_job_state(session, job.id, state="running", stage="running")
+            await session.commit()
+            await session.refresh(job)
     return job
 
 

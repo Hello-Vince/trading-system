@@ -456,10 +456,12 @@ Download `manifest.json` from `/api/v1/strategy-releases/<release-id>/artifacts/
 to reproduce the research inputs that backed the release.
 
 > [!IMPORTANT]
-> Strategy releases do not place orders. Paper trading and automatic execution
-> remain out of scope until later milestones. When `TRADING_MODE=paper` is
-> configured with dedicated paper credentials, `GET /api/v1/broker/status`
-> returns a read-only snapshot of the paper account without submitting orders.
+> Strategy releases do not place orders by themselves. When `TRADING_MODE=paper`
+> is configured with dedicated paper credentials, you can create paper deployments,
+> activate them, and run an automatic weekday schedule (default 09:35 America/New_York)
+> or manual run-now jobs through Temporal. Manual preview and submit endpoints
+> remain available while a deployment is paused. With `TRADING_MODE=disabled`,
+> paper deployment create/activate/run-now return 409 and no schedule is started.
 
 ## Stop or reset the local environment
 
@@ -530,9 +532,9 @@ run `./scripts/smoke-alpaca.sh` for the opt-in provider-to-artifact smoke test.
   session while using earlier sessions only for indicator warmup.
 - Experiments rank candidates without declaring a strategy deployable or suitable
   for live trading.
-- Live trading, paper order submission, automatic scheduling, intraday data,
-  portfolio management, and HFT are outside the current scope. Read-only paper
-  broker status is available when explicitly enabled.
+- Live trading, intraday data, portfolio management, and HFT are outside the
+  current scope. Paper trading with automatic weekday scheduling is available
+  when `TRADING_MODE=paper` and dedicated paper credentials are configured.
 
 ## Deployment boundary
 

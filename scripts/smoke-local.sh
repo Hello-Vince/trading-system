@@ -343,6 +343,25 @@ replayed_approve_response="$(curl --silent --show-error --fail \
   "${api_url}/api/v1/strategy-releases/${release_id}/approve-for-paper")"
 test "$(printf '%s' "${replayed_approve_response}" | json_field state)" = "approved_for_paper"
 
+paper_deployment_payload="{\"release_id\":\"${release_id}\"}"
+create_paper_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${access_token}" \
+  -H 'Idempotency-Key: smoke-paper-deployment-v1' \
+  -d "${paper_deployment_payload}" \
+  "${api_url}/api/v1/paper-deployments")"
+test "${create_paper_status}" = "409"
+activate_paper_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H "Authorization: Bearer ${access_token}" \
+  -X POST \
+  "${api_url}/api/v1/paper-deployments/00000000-0000-0000-0000-000000000001/activate")"
+test "${activate_paper_status}" = "409"
+run_now_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  -H "Authorization: Bearer ${access_token}" \
+  -X POST \
+  "${api_url}/api/v1/paper-deployments/00000000-0000-0000-0000-000000000001/run-now")"
+test "${run_now_status}" = "409"
+
 release_manifest_path="$(mktemp)"
 trap 'rm -f "${summary_path}" "${experiment_summary_path}" "${experiment_candidates_path}" "${experiment_manifest_path}" "${wf_detail_path}" "${wf_summary_path}" "${wf_folds_path}" "${wf_equity_path}" "${wf_manifest_path}" "${release_manifest_path}"' EXIT
 curl --silent --show-error --fail \

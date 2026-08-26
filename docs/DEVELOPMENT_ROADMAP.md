@@ -263,7 +263,7 @@ shorting, leverage, or symbols other than SPY.
 
 ## Milestone 4 — Automatic daily paper workflow
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 

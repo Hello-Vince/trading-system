@@ -449,6 +449,26 @@ class TradingDecisionResponse(StrictModel):
     ] = None
     outcome: Literal["previewed", "no_trade", "submitted", "blocked"]
     block_reason: str | None = None
+    trigger: Literal["scheduled", "manual"] = "manual"
+    no_trade_reason: (
+        Literal[
+            "paused",
+            "holiday",
+            "market_closed",
+            "stale_data",
+            "missing_bars",
+            "unresolved_order",
+            "position_drift",
+            "broker_unavailable",
+            "release_not_approved",
+            "trading_disabled",
+            "spy_not_tradable",
+            "account_blocked",
+            "no_delta",
+            "cancelled",
+        ]
+        | None
+    ) = None
     software_version: str
     created_at: datetime
 
@@ -488,7 +508,7 @@ class BrokerOrderRecordResponse(StrictModel):
 class PaperDeploymentResponse(StrictModel):
     id: uuid.UUID
     release_id: uuid.UUID
-    state: Literal["paused"]
+    state: Literal["paused", "active"]
     symbol: str
     expected_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
     reconciliation_status: Literal["clean", "unresolved_order", "position_drift"]
