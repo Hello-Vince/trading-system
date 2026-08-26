@@ -1,0 +1,5 @@
+{
+  "name": "trading-system",
+  "install": "uv sync --all-groups",
+  "start": "sudo service docker start"
+}
