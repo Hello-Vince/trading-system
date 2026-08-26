@@ -6,7 +6,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ChildWorkflowError
+from temporalio.exceptions import ActivityError, CancelledError, ChildWorkflowError
 
 with workflow.unsafe.imports_passed_through():
     from trading_system.worker.activities import (
@@ -24,6 +24,13 @@ with workflow.unsafe.imports_passed_through():
         FoldWorkflowInput,
         JobFailureInput,
         JobWorkflowInput,
+        PaperDecisionWorkflowInput,
+        PaperDispatchWorkflowInput,
+    )
+    from trading_system.worker.paper_activities import (
+        list_active_paper_deployments,
+        resolve_paper_session_wait_activity,
+        run_paper_daily_session,
     )
 
 
@@ -182,3 +189,93 @@ class ExperimentWorkflow:
                 start_to_close_timeout=timedelta(seconds=30),
             )
             raise
+
+
+@workflow.defn
+class PaperDailyDecisionWorkflow:
+    @workflow.run
+    async def run(self, input: PaperDecisionWorkflowInput) -> dict[str, Any]:
+        workflow_id = input.workflow_id or workflow.info().workflow_id
+        try:
+            wait_info = await workflow.execute_activity(
+                resolve_paper_session_wait_activity,
+                start_to_close_timeout=timedelta(minutes=2),
+                retry_policy=_RETRY_POLICY,
+            )
+            if wait_info.get("no_trade_reason") is None:
+                wait_seconds = int(wait_info.get("wait_seconds", 0))
+                if wait_seconds > 0:
+                    await workflow.sleep(timedelta(seconds=wait_seconds))
+            payload = PaperDecisionWorkflowInput(
+                deployment_id=input.deployment_id,
+                trigger=input.trigger,
+                execution_session=wait_info.get(
+                    "execution_session", input.execution_session
+                ),
+                job_id=input.job_id,
+                workflow_id=workflow_id,
+                cancelled=False,
+            )
+            return await workflow.execute_activity(
+                run_paper_daily_session,
+                payload,
+                start_to_close_timeout=timedelta(minutes=15),
+                heartbeat_timeout=timedelta(minutes=1),
+                retry_policy=_RETRY_POLICY,
+            )
+        except CancelledError:
+            await workflow.execute_activity(
+                run_paper_daily_session,
+                PaperDecisionWorkflowInput(
+                    deployment_id=input.deployment_id,
+                    trigger=input.trigger,
+                    execution_session=input.execution_session,
+                    job_id=input.job_id,
+                    workflow_id=workflow_id,
+                    cancelled=True,
+                ),
+                start_to_close_timeout=timedelta(minutes=5),
+            )
+            raise
+        except ActivityError as exc:
+            if input.job_id is not None:
+                await workflow.execute_activity(
+                    mark_job_failed,
+                    JobFailureInput(job_id=input.job_id, message=str(exc.cause or exc)),
+                    start_to_close_timeout=timedelta(seconds=30),
+                )
+            raise
+
+
+@workflow.defn
+class PaperDailyDispatchWorkflow:
+    @workflow.run
+    async def run(self, input: PaperDispatchWorkflowInput) -> dict[str, Any]:
+        wait_info = await workflow.execute_activity(
+            resolve_paper_session_wait_activity,
+            start_to_close_timeout=timedelta(minutes=2),
+            retry_policy=_RETRY_POLICY,
+        )
+        execution_session = wait_info["execution_session"]
+        active = await workflow.execute_activity(
+            list_active_paper_deployments,
+            start_to_close_timeout=timedelta(minutes=2),
+            retry_policy=_RETRY_POLICY,
+        )
+        started: list[str] = []
+        for deployment_id in active["deployment_ids"]:
+            child_id = f"paper-decision-{deployment_id}-{execution_session}"
+            await workflow.start_child_workflow(
+                PaperDailyDecisionWorkflow.run,
+                PaperDecisionWorkflowInput(
+                    deployment_id=deployment_id,
+                    trigger=input.trigger,
+                    execution_session=execution_session,
+                ),
+                id=child_id,
+            )
+            started.append(child_id)
+        return {
+            "execution_session": execution_session,
+            "started_workflows": started,
+        }

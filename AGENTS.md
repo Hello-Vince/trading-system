@@ -37,12 +37,14 @@ not in git.
 ## Cursor Cloud specific instructions
 
 Cloud agents run on Ubuntu, not the Windows laptop. Use `uv` and Docker from
-this Linux VM. `.cursor/environment.json` runs `scripts/cursor-cloud-install.sh`
-during a Build (installs `uv` 0.12.5 into `/usr/local/bin`, Python 3.14, Docker
-Compose if missing, then `uv sync --frozen --all-groups`). At agent start,
+this Linux VM. The default Cloud image does not include `uv`.
+`.cursor/environment.json` runs `scripts/cursor-cloud-install.sh` during a
+Build (installs `uv` 0.12.5 into `/usr/local/bin`, Python 3.14, Docker Compose
+if missing, then `uv sync --frozen --all-groups`). At agent start,
 `scripts/cursor-cloud-start.sh` launches `dockerd` because Cloud Agent PID 1 is
 tini, so `sudo service docker start` is not available. Compose is required for
-the API, worker, PostgreSQL, Temporal, and MinIO.
+the API, worker, PostgreSQL, Temporal, and MinIO. This repo file overrides any
+personal or team dashboard environment.
 
 After Docker is up, verify changes with:
 

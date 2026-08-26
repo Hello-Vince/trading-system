@@ -10,6 +10,7 @@ from alpaca.data.models import BarSet
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 
+from trading_system.config import Settings
 from trading_system.domain.data import normalize_bars
 from trading_system.domain.interfaces import MarketDataRequest
 
@@ -53,3 +54,28 @@ class AlpacaMarketDataProvider:
                 ]
             )
         return normalize_bars(pl.DataFrame(rows))
+
+
+class FakeMarketDataProvider:
+    def __init__(self, bars: pl.DataFrame) -> None:
+        self._bars = normalize_bars(bars)
+
+    def fetch_daily_bars(self, request: MarketDataRequest) -> pl.DataFrame:
+        frame = self._bars.filter(
+            (pl.col("symbol").is_in([symbol.upper() for symbol in request.symbols]))
+            & (pl.col("session_date") >= request.start_date)
+            & (pl.col("session_date") <= request.end_date)
+        )
+        return normalize_bars(frame.sort("session_date"))
+
+
+def build_market_data_provider(settings: Settings) -> AlpacaMarketDataProvider | None:
+    key = settings.alpaca_api_key.get_secret_value() if settings.alpaca_api_key else ""
+    secret = (
+        settings.alpaca_secret_key.get_secret_value()
+        if settings.alpaca_secret_key
+        else ""
+    )
+    if not key or not secret:
+        return None
+    return AlpacaMarketDataProvider(key, secret)

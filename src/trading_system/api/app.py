@@ -23,10 +23,12 @@ from trading_system.api import (
     jobs,
     paper_deployments,
     releases,
+    risk,
 )
 from trading_system.config import get_settings
 from trading_system.infrastructure.broker import build_broker_gateway
 from trading_system.infrastructure.database import Database
+from trading_system.infrastructure.paper_schedule import ensure_paper_dispatch_schedule
 from trading_system.infrastructure.storage import S3ArtifactStore
 from trading_system.infrastructure.temporal import connect_temporal
 from trading_system.logging import configure_logging
@@ -40,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sentry_sdk.init(dsn=settings.sentry_dsn, environment=settings.environment)
     database = Database(settings.database_url)
     temporal = await connect_temporal(settings)
+    await ensure_paper_dispatch_schedule(temporal, settings)
     store = S3ArtifactStore(
         bucket=settings.s3_bucket,
         region=settings.s3_region,
@@ -112,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(releases.router, prefix="/api/v1")
     app.include_router(broker.router, prefix="/api/v1")
     app.include_router(paper_deployments.router, prefix="/api/v1")
+    app.include_router(risk.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])

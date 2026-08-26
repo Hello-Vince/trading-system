@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -32,7 +32,10 @@ from trading_system.domain.broker import (
     MarketSession,
     PaperMarketOrderRequest,
 )
-from trading_system.domain.paper_trading import map_provider_order_status
+from trading_system.domain.paper_trading import (
+    is_terminal_order_status,
+    map_provider_order_status,
+)
 
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -202,6 +205,9 @@ class DisabledBrokerGateway:
     ) -> BrokerOrder:
         raise BrokerDisabled
 
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        raise BrokerDisabled
+
 
 class FakeBrokerGateway:
     def __init__(
@@ -234,6 +240,7 @@ class FakeBrokerGateway:
         self._timeout_client_order_ids = timeout_client_order_ids or frozenset()
         self._fill_price = fill_price or Decimal("450.00")
         self.submit_call_count = 0
+        self.cancel_call_count = 0
 
     def get_account(self) -> BrokerAccount:
         self._maybe_fail("get_account")
@@ -298,6 +305,18 @@ class FakeBrokerGateway:
             raise BrokerUnavailable("timeout")
         return self._fill_order(request.client_order_id)
 
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        self._maybe_fail("cancel_paper_order")
+        self.cancel_call_count += 1
+        for client_order_id, order in self._orders.items():
+            if order.id != broker_order_id:
+                continue
+            if is_terminal_order_status(map_provider_order_status(order.status)):
+                return
+            self.set_order_status(client_order_id, provider_status="canceled")
+            return
+        raise BrokerUnavailable("provider_error")
+
     def set_order_status(
         self,
         client_order_id: str,
@@ -334,6 +353,12 @@ class FakeBrokerGateway:
 
     def set_positions(self, positions: tuple[BrokerPosition, ...]) -> None:
         self._positions = list(positions)
+
+    def set_clock(self, clock: MarketClock) -> None:
+        self._clock = clock
+
+    def set_calendar(self, calendar: tuple[MarketSession, ...]) -> None:
+        self._calendar = calendar
 
     def _fill_order(self, client_order_id: str) -> BrokerOrder:
         order = self._orders[client_order_id]
@@ -529,6 +554,12 @@ class AlpacaPaperBroker:
         except ValueError as exc:
             raise BrokerUnavailable("malformed_response") from exc
 
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        try:
+            self._execute(self._client.cancel_order_by_id, broker_order_id)
+        except ValueError as exc:
+            raise BrokerUnavailable("malformed_response") from exc
+
     def _execute[T](self, operation: Callable[..., T], *args: Any) -> T:
         try:
             return operation(*args)
@@ -539,7 +570,8 @@ class AlpacaPaperBroker:
 
 
 def calendar_window(clock: MarketClock) -> tuple[date, date]:
-    start = datetime.now(NEW_YORK).date()
+    execution_date = clock.timestamp.astimezone(NEW_YORK).date()
+    start = execution_date - timedelta(days=14)
     end = clock.next_close.astimezone(NEW_YORK).date()
     return start, end
 

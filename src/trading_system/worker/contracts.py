@@ -28,3 +28,18 @@ class FoldWorkflowInput:
     job_id: str
     resource_id: str
     fold_number: int
+
+
+@dataclass(frozen=True, slots=True)
+class PaperDispatchWorkflowInput:
+    trigger: str = "scheduled"
+
+
+@dataclass(frozen=True, slots=True)
+class PaperDecisionWorkflowInput:
+    deployment_id: str
+    trigger: str
+    execution_session: str
+    job_id: str | None = None
+    workflow_id: str | None = None
+    cancelled: bool = False

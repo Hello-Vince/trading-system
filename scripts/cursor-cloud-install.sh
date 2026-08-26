@@ -4,6 +4,8 @@
 # The default Cloud Agent image has no `uv` binary and ships Python 3.12, so
 # `uv sync --all-groups` fails with "uv: command not found" (exit 127). This
 # project requires Python >=3.14,<3.15 and Docker Compose for the local stack.
+# Cursor snapshots disk only, so uv must land on a PATH that survives later
+# agent shells.
 set -euo pipefail
 
 UV_VERSION="0.12.5"
