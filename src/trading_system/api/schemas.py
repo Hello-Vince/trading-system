@@ -466,6 +466,8 @@ class TradingDecisionResponse(StrictModel):
             "account_blocked",
             "no_delta",
             "cancelled",
+            "kill_switch_engaged",
+            "risk_denied",
         ]
         | None
     ) = None
@@ -508,6 +510,7 @@ class BrokerOrderRecordResponse(StrictModel):
 class PaperDeploymentResponse(StrictModel):
     id: uuid.UUID
     release_id: uuid.UUID
+    risk_policy_id: uuid.UUID | None = None
     state: Literal["paused", "active"]
     symbol: str
     expected_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
@@ -526,3 +529,77 @@ class PaperDeploymentSubmitResponse(StrictModel):
     intent: OrderIntentResponse | None = None
     broker_order: BrokerOrderRecordResponse | None = None
     deployment: PaperDeploymentResponse
+
+
+class KillSwitchResponse(StrictModel):
+    engaged: bool
+    updated_at: datetime | None = None
+
+
+class RiskPolicyLimitsRequest(StrictModel):
+    max_position_notional: Annotated[
+        Decimal, Field(json_schema_extra={"type": "string"})
+    ]
+    max_order_notional: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    max_pct_account_equity: Annotated[
+        Decimal, Field(json_schema_extra={"type": "string"})
+    ]
+    max_daily_turnover: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    max_bar_age_sessions: int = Field(ge=0, le=30)
+
+
+class RiskPolicyResponse(StrictModel):
+    id: uuid.UUID
+    deployment_id: uuid.UUID
+    version: int
+    max_position_notional: Annotated[
+        Decimal, Field(json_schema_extra={"type": "string"})
+    ]
+    max_order_notional: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    max_pct_account_equity: Annotated[
+        Decimal, Field(json_schema_extra={"type": "string"})
+    ]
+    max_daily_turnover: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    max_bar_age_sessions: int
+    created_at: datetime
+
+
+class RiskEvaluationRuleResponse(StrictModel):
+    rule_name: str
+    passed: bool
+    message: str
+
+
+class RiskEvaluationResponse(StrictModel):
+    id: uuid.UUID
+    deployment_id: uuid.UUID
+    policy_id: uuid.UUID
+    decision_id: uuid.UUID | None = None
+    purpose: Literal["paper_submit", "emergency_flatten"]
+    authorized: bool
+    kill_switch_engaged: bool
+    rules: list[RiskEvaluationRuleResponse] = Field(default_factory=list)
+    created_at: datetime
+
+
+class EmergencyFlattenPreviewResponse(StrictModel):
+    id: uuid.UUID
+    deployment_id: uuid.UUID
+    symbol: str
+    order_side: Literal["sell"]
+    order_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    sizing_price: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    position_hash: str
+    state: Literal["previewed", "confirmed", "expired", "failed"]
+    expires_at: datetime
+    created_at: datetime
+
+
+class EmergencyFlattenConfirmRequest(StrictModel):
+    preview_id: uuid.UUID
+    confirmation: Literal["FLATTEN"]
+
+
+class EmergencyFlattenConfirmResponse(StrictModel):
+    preview: EmergencyFlattenPreviewResponse
+    broker_order: BrokerOrderRecordResponse

@@ -462,6 +462,10 @@ to reproduce the research inputs that backed the release.
 > or manual run-now jobs through Temporal. Manual preview and submit endpoints
 > remain available while a deployment is paused. With `TRADING_MODE=disabled`,
 > paper deployment create/activate/run-now return 409 and no schedule is started.
+> A global kill switch defaults to **engaged** in new environments. Disengage it
+> with `POST /api/v1/kill-switch/disengage` before activating unattended paper
+> deployments. Emergency flatten is paper-only and requires an explicit preview
+> plus `confirmation: "FLATTEN"`.
 
 ## Stop or reset the local environment
 

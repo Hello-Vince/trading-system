@@ -364,6 +364,9 @@ class PaperDeployment(Base):
     symbol: Mapped[str] = mapped_column(String(16), default="SPY")
     expected_qty: Mapped[Any] = mapped_column(Numeric(24, 8), default=0)
     reconciliation_status: Mapped[str] = mapped_column(String(32), default="clean")
+    risk_policy_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("risk_policies.id", ondelete="RESTRICT")
+    )
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
     request_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(
@@ -383,9 +386,8 @@ class PaperDeploymentEvent(Base):
         ),
         UniqueConstraint(
             "deployment_id",
-            "to_state",
-            "action",
-            name="uq_paper_deployment_event_transition",
+            "idempotency_key",
+            name="uq_paper_deployment_event_idempotency",
         ),
         Index("ix_paper_deployment_events_deployment_id", "deployment_id"),
     )
@@ -428,7 +430,8 @@ class TradingDecision(Base):
             "'paused', 'holiday', 'market_closed', 'stale_data', 'missing_bars', "
             "'unresolved_order', 'position_drift', 'broker_unavailable', "
             "'release_not_approved', 'trading_disabled', 'spy_not_tradable', "
-            "'account_blocked', 'no_delta', 'cancelled'"
+            "'account_blocked', 'no_delta', 'cancelled', "
+            "'kill_switch_engaged', 'risk_denied'"
             ")",
             name="ck_trading_decisions_no_trade_reason",
         ),
@@ -503,7 +506,7 @@ class BrokerOrderRecord(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    intent_id: Mapped[uuid.UUID] = mapped_column(
+    intent_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("order_intents.id", ondelete="CASCADE")
     )
     client_order_id: Mapped[str] = mapped_column(String(48), unique=True)
@@ -534,6 +537,204 @@ class BrokerOrderEvent(Base):
     filled_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
     filled_avg_price: Mapped[Any | None] = mapped_column(Numeric(24, 8))
     provider_status: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class RiskPolicy(Base):
+    __tablename__ = "risk_policies"
+    __table_args__ = (
+        UniqueConstraint(
+            "deployment_id",
+            "version",
+            name="uq_risk_policies_deployment_version",
+        ),
+        UniqueConstraint(
+            "deployment_id",
+            "idempotency_key",
+            name="uq_risk_policies_deployment_idempotency",
+        ),
+        Index("ix_risk_policies_deployment_id", "deployment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE")
+    )
+    version: Mapped[int] = mapped_column(Integer)
+    max_position_notional: Mapped[Any] = mapped_column(Numeric(24, 8))
+    max_order_notional: Mapped[Any] = mapped_column(Numeric(24, 8))
+    max_pct_account_equity: Mapped[Any] = mapped_column(Numeric(8, 4))
+    max_daily_turnover: Mapped[Any] = mapped_column(Numeric(8, 4))
+    max_bar_age_sessions: Mapped[int] = mapped_column(Integer)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class KillSwitch(Base):
+    __tablename__ = "kill_switch"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_kill_switch_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    engaged: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class KillSwitchEvent(Base):
+    __tablename__ = "kill_switch_events"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('engage', 'disengage')",
+            name="ck_kill_switch_events_action",
+        ),
+        UniqueConstraint(
+            "to_state",
+            "action",
+            "idempotency_key",
+            name="uq_kill_switch_event_idempotency",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    from_state: Mapped[str | None] = mapped_column(String(16))
+    to_state: Mapped[str] = mapped_column(String(16))
+    action: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    request_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class EmergencyFlattenPreview(Base):
+    __tablename__ = "emergency_flatten_previews"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('previewed', 'confirmed', 'expired', 'failed')",
+            name="ck_emergency_flatten_previews_state",
+        ),
+        CheckConstraint(
+            "order_side = 'sell'",
+            name="ck_emergency_flatten_previews_side",
+        ),
+        Index("ix_emergency_flatten_previews_deployment_id", "deployment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE")
+    )
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    symbol: Mapped[str] = mapped_column(String(16))
+    order_side: Mapped[str] = mapped_column(String(8))
+    order_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    sizing_price: Mapped[Any] = mapped_column(Numeric(24, 8))
+    position_hash: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class RiskEvaluation(Base):
+    __tablename__ = "risk_evaluations"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('paper_submit', 'emergency_flatten')",
+            name="ck_risk_evaluations_purpose",
+        ),
+        Index("ix_risk_evaluations_deployment_id", "deployment_id"),
+        Index("ix_risk_evaluations_decision_id", "decision_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE")
+    )
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("risk_policies.id", ondelete="RESTRICT")
+    )
+    decision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("trading_decisions.id", ondelete="CASCADE")
+    )
+    flatten_preview_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("emergency_flatten_previews.id", ondelete="CASCADE")
+    )
+    purpose: Mapped[str] = mapped_column(String(32))
+    authorized: Mapped[bool] = mapped_column(Boolean)
+    kill_switch_engaged: Mapped[bool] = mapped_column(Boolean)
+    input_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class RiskEvaluationRule(Base):
+    __tablename__ = "risk_evaluation_rules"
+    __table_args__ = (
+        UniqueConstraint(
+            "evaluation_id",
+            "rule_name",
+            name="uq_risk_evaluation_rules_evaluation_rule",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    evaluation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("risk_evaluations.id", ondelete="CASCADE")
+    )
+    rule_name: Mapped[str] = mapped_column(String(64))
+    passed: Mapped[bool] = mapped_column(Boolean)
+    message: Mapped[str] = mapped_column(Text)
+
+
+class RiskAuditEvent(Base):
+    __tablename__ = "risk_audit_events"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ("
+            "'risk_denied', 'cancel_requested', 'cancel_result', "
+            "'flatten_previewed', 'flatten_confirmed', 'flatten_failed'"
+            ")",
+            name="ck_risk_audit_events_action",
+        ),
+        Index("ix_risk_audit_events_deployment_id", "deployment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE")
+    )
+    evaluation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("risk_evaluations.id", ondelete="SET NULL")
+    )
+    flatten_preview_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("emergency_flatten_previews.id", ondelete="SET NULL")
+    )
+    actor_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    action: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

@@ -25,6 +25,8 @@ NoTradeReason = Literal[
     "account_blocked",
     "no_delta",
     "cancelled",
+    "kill_switch_engaged",
+    "risk_denied",
 ]
 
 DeploymentState = Literal["paused", "active"]

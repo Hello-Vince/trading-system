@@ -142,6 +142,7 @@ def deployment_response(value: PaperDeployment) -> PaperDeploymentResponse:
     return PaperDeploymentResponse(
         id=value.id,
         release_id=value.release_id,
+        risk_policy_id=value.risk_policy_id,
         state=cast(Literal["paused", "active"], value.state),
         symbol=value.symbol,
         expected_qty=_decimal(value.expected_qty),

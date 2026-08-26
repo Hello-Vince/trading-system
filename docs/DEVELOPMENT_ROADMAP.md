@@ -309,7 +309,7 @@ every uncertainty a persisted no-trade result. Implement paper mode only.
 
 ## Milestone 5 — Risk engine and kill switch
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 
