@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -326,6 +327,161 @@ class StrategyReleaseEvent(Base):
     )
     request_hash: Mapped[str] = mapped_column(String(64))
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class PaperDeployment(Base):
+    __tablename__ = "paper_deployments"
+    __table_args__ = (
+        CheckConstraint("state = 'paused'", name="ck_paper_deployments_state"),
+        CheckConstraint("symbol = 'SPY'", name="ck_paper_deployments_symbol"),
+        CheckConstraint(
+            "reconciliation_status IN ('clean', 'unresolved_order', 'position_drift')",
+            name="ck_paper_deployments_reconciliation_status",
+        ),
+        UniqueConstraint(
+            "owner_id",
+            "idempotency_key",
+            name="uq_paper_deployment_idempotency",
+        ),
+        Index("ix_paper_deployments_owner_created", "owner_id", "created_at"),
+        Index("ix_paper_deployments_release_id", "release_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    release_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("strategy_releases.id", ondelete="RESTRICT"), index=True
+    )
+    state: Mapped[str] = mapped_column(String(16), default="paused")
+    symbol: Mapped[str] = mapped_column(String(16), default="SPY")
+    expected_qty: Mapped[Any] = mapped_column(Numeric(24, 8), default=0)
+    reconciliation_status: Mapped[str] = mapped_column(String(32), default="clean")
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class TradingDecision(Base):
+    __tablename__ = "trading_decisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "deployment_id",
+            "as_of_session",
+            name="uq_trading_decisions_deployment_session",
+        ),
+        CheckConstraint(
+            "outcome IN ('previewed', 'no_trade', 'submitted', 'blocked')",
+            name="ck_trading_decisions_outcome",
+        ),
+        Index("ix_trading_decisions_deployment_id", "deployment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE"), index=True
+    )
+    as_of_session: Mapped[date] = mapped_column(Date)
+    dataset_content_sha256: Mapped[str] = mapped_column(String(64))
+    signal_long: Mapped[bool] = mapped_column(Boolean)
+    observed_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    target_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    delta_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    sizing_price: Mapped[Any] = mapped_column(Numeric(24, 8))
+    order_side: Mapped[str | None] = mapped_column(String(8))
+    order_qty: Mapped[Any | None] = mapped_column(Numeric(24, 8))
+    outcome: Mapped[str] = mapped_column(String(16))
+    block_reason: Mapped[str | None] = mapped_column(Text)
+    software_version: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class OrderIntent(Base):
+    __tablename__ = "order_intents"
+    __table_args__ = (
+        UniqueConstraint("decision_id", name="uq_order_intents_decision_id"),
+        UniqueConstraint("client_order_id", name="uq_order_intents_client_order_id"),
+        CheckConstraint(
+            "state IN ('pending', 'submitted', 'unknown')",
+            name="ck_order_intents_state",
+        ),
+        CheckConstraint(
+            "side IN ('buy', 'sell')",
+            name="ck_order_intents_side",
+        ),
+        Index("ix_order_intents_decision_id", "decision_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    decision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("trading_decisions.id", ondelete="CASCADE"), index=True
+    )
+    client_order_id: Mapped[str] = mapped_column(String(48), unique=True)
+    state: Mapped[str] = mapped_column(String(16), default="pending")
+    side: Mapped[str] = mapped_column(String(8))
+    qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class BrokerOrderRecord(Base):
+    __tablename__ = "broker_orders"
+    __table_args__ = (
+        UniqueConstraint("client_order_id", name="uq_broker_orders_client_order_id"),
+        CheckConstraint(
+            "status IN ('submitted', 'partially_filled', 'filled', 'rejected', 'cancelled', 'unknown')",
+            name="ck_broker_orders_status",
+        ),
+        Index("ix_broker_orders_intent_id", "intent_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    intent_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("order_intents.id", ondelete="CASCADE"), index=True
+    )
+    client_order_id: Mapped[str] = mapped_column(String(48), unique=True)
+    broker_order_id: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32))
+    filled_qty: Mapped[Any] = mapped_column(Numeric(24, 8), default=0)
+    filled_avg_price: Mapped[Any | None] = mapped_column(Numeric(24, 8))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class BrokerOrderEvent(Base):
+    __tablename__ = "broker_order_events"
+    __table_args__ = (
+        Index("ix_broker_order_events_broker_order_id", "broker_order_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    broker_order_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("broker_orders.id", ondelete="CASCADE"), index=True
+    )
+    from_status: Mapped[str | None] = mapped_column(String(32))
+    to_status: Mapped[str] = mapped_column(String(32))
+    filled_qty: Mapped[Any] = mapped_column(Numeric(24, 8))
+    filled_avg_price: Mapped[Any | None] = mapped_column(Numeric(24, 8))
+    provider_status: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
