@@ -75,3 +75,28 @@ def test_migration_downgrade_sql_drops_paper_trading_tables() -> None:
     assert "DROP TABLE order_intents" in output
     assert "DROP TABLE trading_decisions" in output
     assert "DROP TABLE paper_deployments" in output
+
+
+def test_migration_upgrade_sql_contains_paper_daily_workflow_fields() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "upgrade", "head", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "paper_deployment_events" in output
+    assert "ck_trading_decisions_trigger" in output
+    assert "ck_trading_decisions_no_trade_reason" in output
+    assert "state IN ('paused', 'active')" in output
+
+
+def test_migration_downgrade_sql_drops_paper_daily_workflow_fields() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "downgrade", "0007:0006", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "DROP TABLE paper_deployment_events" in output
+    assert "ALTER TABLE trading_decisions DROP COLUMN trigger" in output
+    assert "ALTER TABLE trading_decisions DROP COLUMN no_trade_reason" in output
