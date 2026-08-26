@@ -1,5 +1,5 @@
 {
   "name": "trading-system",
   "install": "bash scripts/cursor-cloud-install.sh",
-  "start": "sudo service docker start"
+  "start": "bash scripts/cursor-cloud-start.sh"
 }
