@@ -4,13 +4,12 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import perf_counter
-from typing import Any
 
 import sentry_sdk
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from trading_system import __version__
@@ -21,13 +20,16 @@ from trading_system.api import (
     datasets,
     experiments,
     jobs,
+    ops,
     paper_deployments,
     releases,
     risk,
 )
+from trading_system.application.health import collect_readiness
 from trading_system.config import get_settings
 from trading_system.infrastructure.broker import build_broker_gateway
 from trading_system.infrastructure.database import Database
+from trading_system.infrastructure.market_data import build_market_data_provider
 from trading_system.infrastructure.paper_schedule import ensure_paper_dispatch_schedule
 from trading_system.infrastructure.storage import S3ArtifactStore
 from trading_system.infrastructure.temporal import connect_temporal
@@ -37,7 +39,7 @@ from trading_system.logging import configure_logging
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.secret_values())
     if settings.sentry_dsn:
         sentry_sdk.init(dsn=settings.sentry_dsn, environment=settings.environment)
     database = Database(settings.database_url)
@@ -55,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.temporal_client = temporal
     app.state.artifact_store = store
     app.state.broker_gateway = build_broker_gateway(settings)
+    app.state.market_data_provider = build_market_data_provider(settings)
     structlog.get_logger(__name__).info("api.started", environment=settings.environment)
     yield
     await database.close()
@@ -116,6 +119,7 @@ def create_app() -> FastAPI:
     app.include_router(broker.router, prefix="/api/v1")
     app.include_router(paper_deployments.router, prefix="/api/v1")
     app.include_router(risk.router, prefix="/api/v1")
+    app.include_router(ops.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])
@@ -123,11 +127,18 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/ready", tags=["health"])
-    async def ready() -> dict[str, Any]:
-        database: Database = app.state.database
-        async with database.sessions() as session:
-            await session.execute(text("SELECT 1"))
-        return {"status": "ready", "postgres": "ok", "temporal": "connected"}
+    async def ready(request: Request) -> JSONResponse:
+        payload = await collect_readiness(
+            session=None,
+            temporal=request.app.state.temporal_client,
+            settings=request.app.state.settings,
+            artifact_ping=request.app.state.artifact_store.ping,
+            gateway=request.app.state.broker_gateway,
+            market_data=request.app.state.market_data_provider,
+            database=request.app.state.database,
+        )
+        status_code = 503 if payload["status"] == "not_ready" else 200
+        return JSONResponse(payload, status_code=status_code)
 
     return app
 

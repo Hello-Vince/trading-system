@@ -364,6 +364,7 @@ class PaperDeployment(Base):
     symbol: Mapped[str] = mapped_column(String(16), default="SPY")
     expected_qty: Mapped[Any] = mapped_column(Numeric(24, 8), default=0)
     reconciliation_status: Mapped[str] = mapped_column(String(32), default="clean")
+    last_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     risk_policy_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("risk_policies.id", ondelete="RESTRICT")
     )
@@ -735,6 +736,39 @@ class RiskAuditEvent(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(JSON)
     request_hash: Mapped[str] = mapped_column(String(64))
     idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class OperationalAlertRecord(Base):
+    __tablename__ = "operational_alerts"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ("
+            "'stale_data', 'broker_outage', 'failed_reconciliation', "
+            "'position_drift', 'kill_switch_engaged'"
+            ")",
+            name="ck_operational_alerts_kind",
+        ),
+        CheckConstraint(
+            "severity IN ('warning', 'critical')",
+            name="ck_operational_alerts_severity",
+        ),
+        UniqueConstraint("fingerprint", name="uq_operational_alerts_fingerprint"),
+        Index("ix_operational_alerts_kind_created", "kind", "created_at"),
+        Index("ix_operational_alerts_deployment_id", "deployment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("paper_deployments.id", ondelete="CASCADE")
+    )
+    as_of_session: Mapped[date | None] = mapped_column(Date)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )

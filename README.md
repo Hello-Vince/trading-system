@@ -488,7 +488,10 @@ artifacts, explicitly remove the named volumes:
 docker compose down --volumes
 ```
 
-This reset is destructive and cannot be undone.
+This reset is destructive and cannot be undone. CI may use
+`docker compose down --volumes` for test isolation; that is not a restore
+procedure. Restore drills must use `scripts/restore-local-verify.sh` with a
+disposable `COMPOSE_PROJECT_NAME=trading-system-dr-*`.
 
 ## Development and verification
 
@@ -543,6 +546,12 @@ run `./scripts/smoke-alpaca.sh` for the opt-in provider-to-artifact smoke test.
 ## Deployment boundary
 
 The same application image accepts hosted PostgreSQL, Temporal, and S3-compatible
-services through environment variables. Production networking, TLS, secrets
-management, backups, monitoring, and cloud infrastructure are separate
-deployment concerns.
+services through environment variables. `GET /live` and `GET /ready` report
+process and dependency status without secrets. Authenticated
+`GET /api/v1/ops/metrics` and `GET /api/v1/ops/alerts` expose paper operational
+counters and alerts. Operator runbooks live in `docs/runbooks/`. Local
+backup/restore drills use `scripts/backup-local.sh` and
+`scripts/restore-local-verify.sh` with a disposable
+`COMPOSE_PROJECT_NAME=trading-system-dr-*`. Production networking, TLS, secrets
+management, and cloud infrastructure remain deployment concerns; this service
+refuses default secrets and live credentials when `ENVIRONMENT=production`.

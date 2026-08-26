@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_system import __version__
+from trading_system.application.observability import emit_operational_alert
 from trading_system.application.repositories import request_digest
 from trading_system.config import Settings
 from trading_system.domain.broker import (
@@ -397,20 +398,20 @@ async def engage_kill_switch(
         "engaged" if kill_switch.engaged else "disengaged"
     )
     next_state = transition_kill_switch(current_state, "engage")
+    engaged_event: KillSwitchEvent | None = None
     if next_state is not None and next_state != current_state:
         kill_switch.engaged = True
         kill_switch.updated_at = datetime.now(UTC)
-        session.add(
-            KillSwitchEvent(
-                id=uuid.uuid4(),
-                from_state=current_state,
-                to_state=next_state,
-                action="engage",
-                actor_id=actor_id,
-                request_hash=request_digest({"action": "engage"}),
-                idempotency_key=idempotency_key,
-            )
+        engaged_event = KillSwitchEvent(
+            id=uuid.uuid4(),
+            from_state=current_state,
+            to_state=next_state,
+            action="engage",
+            actor_id=actor_id,
+            request_hash=request_digest({"action": "engage"}),
+            idempotency_key=idempotency_key,
         )
+        session.add(engaged_event)
 
     active_deployments = list(
         (
@@ -434,6 +435,15 @@ async def engage_kill_switch(
     await _cancel_open_system_orders(
         session, gateway, deployment_id=None, actor_id=actor_id
     )
+    if engaged_event is not None:
+        await emit_operational_alert(
+            session,
+            kind="kill_switch_engaged",
+            deployment_id=None,
+            as_of_session=None,
+            extra=str(engaged_event.id),
+            detail={"action": "engage"},
+        )
     await session.flush()
     return kill_switch
 

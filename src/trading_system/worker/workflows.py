@@ -235,6 +235,7 @@ class PaperDailyDecisionWorkflow:
                     cancelled=True,
                 ),
                 start_to_close_timeout=timedelta(minutes=5),
+                retry_policy=_RETRY_POLICY,
             )
             raise
         except ActivityError as exc:
