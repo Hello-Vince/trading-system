@@ -114,3 +114,21 @@ def test_rank_candidates_rejects_non_finite_metrics() -> None:
     values = [candidate(0, 20, 100, sharpe=float("nan"), drawdown=-0.1, turnover=0.1)]
     with pytest.raises(ValueError, match="must be finite"):
         rank_candidates(values)
+
+
+def test_rank_candidates_uses_strategy_name_before_parameters() -> None:
+    sma = candidate(0, 20, 100, sharpe=1.0, drawdown=-0.1, turnover=0.1)
+    sma["strategy_name"] = "sma_trend_v1"
+    donchian = {
+        "ordinal": 1,
+        "strategy_name": "donchian_trend_v1",
+        "parameters": {"entry_window": 20, "exit_window": 10},
+        "metrics": {
+            "strategy": {
+                "sharpe": 1.0,
+                "max_drawdown": -0.1,
+                "turnover": 0.1,
+            }
+        },
+    }
+    assert [item["ordinal"] for item in rank_candidates([donchian, sma])] == [1, 0]

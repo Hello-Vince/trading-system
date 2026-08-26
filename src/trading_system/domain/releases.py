@@ -7,7 +7,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from trading_system.domain.strategies import BuiltinStrategyRegistry
+from trading_system.domain.strategies import (
+    SUPPORTED_STRATEGIES,
+    BuiltinStrategyRegistry,
+)
 
 ReleaseState = Literal["draft", "approved_for_paper", "retired"]
 ReleaseAction = Literal["create", "approve_for_paper", "retire"]
@@ -80,7 +83,7 @@ def validate_create_evidence(evidence: ReleaseEvidence) -> None:
         raise ValueError("experiment is not ready")
     if evidence.validation_mode != "walk_forward":
         raise ValueError("only walk-forward experiments can back a release")
-    if evidence.strategy_name != "sma_trend_v1":
+    if evidence.strategy_name not in SUPPORTED_STRATEGIES:
         raise ValueError("unsupported strategy for release")
     if not evidence.dataset_content_sha256:
         raise ValueError("dataset content hash is missing")

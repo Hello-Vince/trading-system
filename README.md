@@ -26,16 +26,17 @@ idea:
    hash, and manifest so a backtest can be reproduced later.
 5. **Durable job execution** — uses Temporal to run data preparation and
    backtests outside the HTTP request. Jobs can be inspected or cancelled.
-6. **Strategy simulation** — runs the `sma_trend_v1` long/cash strategy with
-   configurable moving-average windows, starting cash, commission, and slippage.
+6. **Strategy simulation** — runs long/cash daily strategies with configurable
+   parameters, starting cash, commission, and slippage. Supported algorithms:
+   `sma_trend_v1`, `donchian_trend_v1`, and `rsi_mean_reversion_v1`.
 7. **Performance analysis** — compares the strategy with buy-and-hold and reports
    total return, CAGR, annualized volatility, Sharpe ratio, maximum drawdown,
    turnover, exposure, trade count, and ending equity.
 8. **Artifact delivery** — stores and serves the summary, manifest, equity curve,
    positions, and trades for completed backtests.
-9. **SMA experiments** — ranks a reproducible SPY moving-average parameter grid
-   on a training window, freezes the winner, and evaluates only that configuration
-   on a separate holdout window.
+9. **Strategy experiments** — ranks a reproducible SPY parameter grid for one
+   selected algorithm on a training window, freezes the winner, and evaluates
+   only that configuration on a separate holdout window.
 
 ## How the system works
 
@@ -323,13 +324,16 @@ Review results as research evidence, compare multiple configurations, and accoun
 for assumptions and overfitting before drawing conclusions. No step in this
 workflow sends an order to a brokerage account.
 
-## Run a SPY SMA experiment
+## Run a SPY strategy experiment
 
-An experiment evaluates every pair in the Cartesian product of `short_windows`
-and `long_windows`. Every pair must have a short window smaller than its long
-window, and the grid may contain at most 100 candidates. The dataset must contain
-enough SPY sessions before both scoring windows to warm up the largest long
-window.
+Each experiment evaluates one strategy name and one parameter grid. For
+`sma_trend_v1`, the grid is the Cartesian product of `short_windows` and
+`long_windows`. For `donchian_trend_v1`, use `entry_windows` and `exit_windows`.
+For `rsi_mean_reversion_v1`, use `periods`, `oversold_levels`, and
+`overbought_levels`. Every grid may contain at most 100 candidates, and
+walk-forward mode rejects more than 500 total training runs across all folds.
+The dataset must contain enough SPY sessions before both scoring windows to warm
+up the largest window required by the chosen strategy.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/experiments \
@@ -367,9 +371,58 @@ curl http://localhost:8000/api/v1/experiments/<experiment-id> \
 
 All candidates remain available through their `training_backtest_id`. Candidates
 are ranked by training Sharpe ratio, then smaller drawdown magnitude, lower
-turnover, and lower window values. Only the frozen winner has a
-`test_backtest_id`; holdout results never participate in ranking. Experiment
-artifacts are `summary.json`, `candidates.parquet`, and `manifest.json`.
+turnover, strategy name, and strategy-specific parameter tie-breakers. Only the
+frozen winner has a `test_backtest_id`; holdout results never participate in
+ranking. Experiment artifacts are `summary.json`, `candidates.parquet`, and
+`manifest.json`.
+
+Example Donchian backtest:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/backtests \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-donchian-v1' \
+  -d '{
+    "dataset_id":"<dataset-id>",
+    "strategy":"donchian_trend_v1",
+    "parameters":{"symbol":"SPY","entry_window":20,"exit_window":10},
+    "initial_cash":100000,
+    "commission_bps":0,
+    "slippage_bps":5
+  }'
+```
+
+Example RSI walk-forward experiment:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/experiments \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-rsi-walk-forward-v1' \
+  -d '{
+    "dataset_id":"<dataset-id>",
+    "strategy":"rsi_mean_reversion_v1",
+    "symbol":"SPY",
+    "parameter_grid":{
+      "periods":[14,21],
+      "oversold_levels":[25,30],
+      "overbought_levels":[70,75]
+    },
+    "validation":{
+      "mode":"walk_forward",
+      "start_date":"2010-01-01",
+      "end_date":"2025-12-31",
+      "initial_training_years":5,
+      "test_years":1,
+      "step_years":1,
+      "training_mode":"expanding"
+    },
+    "initial_cash":100000,
+    "commission_bps":0,
+    "slippage_bps":5
+  }'
+```
 
 ### Walk-forward validation
 

@@ -33,13 +33,29 @@ def test_dataset_request_requires_ordered_dates() -> None:
 
 def test_backtest_defaults_and_windows() -> None:
     request = BacktestRequest(dataset_id="65a41406-dc6f-4910-8482-67f069614da6")
-    assert request.parameters.short_window == 50
+    assert request.parameters["short_window"] == 50
+    assert request.parameters["long_window"] == 200
     assert request.slippage_bps == 5
     with pytest.raises(ValidationError, match="long_window"):
         BacktestRequest(
             dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
             parameters={"short_window": 50, "long_window": 20},
         )
+
+
+def test_backtest_accepts_donchian_and_rsi() -> None:
+    donchian = BacktestRequest(
+        dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+        strategy="donchian_trend_v1",
+        parameters={"entry_window": 20, "exit_window": 10},
+    )
+    assert donchian.parameters["entry_window"] == 20
+    rsi = BacktestRequest(
+        dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+        strategy="rsi_mean_reversion_v1",
+        parameters={"period": 14, "oversold": 30, "overbought": 70},
+    )
+    assert rsi.parameters["period"] == 14
 
 
 def test_experiment_request_normalizes_grid() -> None:
@@ -52,8 +68,8 @@ def test_experiment_request_normalizes_grid() -> None:
         training_window={"start_date": "2010-01-01", "end_date": "2018-12-31"},
         test_window={"start_date": "2019-01-01", "end_date": "2024-12-31"},
     )
-    assert request.parameter_grid.short_windows == [20, 50]
-    assert request.parameter_grid.long_windows == [100, 200]
+    assert request.parameter_grid["short_windows"] == [20, 50]
+    assert request.parameter_grid["long_windows"] == [100, 200]
     assert request.symbol == "SPY"
     assert request.selection_metric == "sharpe"
 
@@ -185,6 +201,37 @@ def test_walk_forward_request_validation(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         ExperimentRequest.model_validate(payload)
+
+
+def test_walk_forward_request_rejects_more_than_500_runs() -> None:
+    with pytest.raises(ValidationError, match="500"):
+        ExperimentRequest(
+            dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+            parameter_grid={
+                "short_windows": list(range(1, 11)),
+                "long_windows": list(range(20, 30)),
+            },
+            validation={
+                "mode": "walk_forward",
+                "start_date": "2010-01-01",
+                "end_date": "2025-12-31",
+                "initial_training_years": 1,
+                "test_years": 1,
+                "step_years": 1,
+                "training_mode": "expanding",
+            },
+        )
+
+
+def test_experiment_request_rejects_strategy_grid_mismatch() -> None:
+    with pytest.raises(ValidationError):
+        ExperimentRequest(
+            dataset_id="65a41406-dc6f-4910-8482-67f069614da6",
+            strategy="donchian_trend_v1",
+            parameter_grid={"short_windows": [20], "long_windows": [100]},
+            training_window={"start_date": "2010-01-01", "end_date": "2018-12-31"},
+            test_window={"start_date": "2019-01-01", "end_date": "2024-12-31"},
+        )
 
 
 def test_strategy_release_request_requires_fold_and_ordinal() -> None:

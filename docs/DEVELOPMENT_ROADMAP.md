@@ -398,7 +398,7 @@ local recovery tests and operator runbooks; do not add live trading.
 
 ## Milestone 7 — Multi-strategy research expansion
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 

@@ -29,6 +29,7 @@ from trading_system.api.schemas import (
 )
 from trading_system.application.repositories import create_experiment_and_job
 from trading_system.domain.experiments import iter_walk_forward_folds
+from trading_system.domain.strategies import candidate_count
 from trading_system.infrastructure.models import (
     Backtest,
     Dataset,
@@ -106,7 +107,7 @@ def experiment_response(value: Experiment) -> ExperimentResponse:
         test_window=test_window,
         selection_metric=value.selection_metric,
         configuration=value.configuration,
-        candidate_count=len(grid["short_windows"]) * len(grid["long_windows"]),
+        candidate_count=candidate_count(value.strategy_name, grid),
         fold_count=fold_count,
         winner_training_backtest_id=value.winner_training_backtest_id,
         winner_test_backtest_id=value.winner_test_backtest_id,
@@ -195,7 +196,7 @@ async def create_experiment(
             owner_id=user.id,
             dataset=dataset,
             strategy_name=payload.strategy,
-            parameter_grid=payload.parameter_grid.model_dump(mode="json"),
+            parameter_grid=payload.parameter_grid,
             validation_mode=validation_mode,
             validation_config=validation_config,
             training_start=training_start,

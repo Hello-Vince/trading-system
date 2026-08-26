@@ -9,6 +9,10 @@ from typing import Literal
 
 from trading_system.domain.broker import BrokerPosition
 from trading_system.domain.releases import ReleaseSnapshot
+from trading_system.domain.strategies import (
+    SUPPORTED_STRATEGIES,
+    BuiltinStrategyRegistry,
+)
 
 NoTradeReason = Literal[
     "paused",
@@ -186,8 +190,9 @@ def spy_position_qty(positions: tuple[BrokerPosition, ...]) -> Decimal:
 def validate_release_snapshot(snapshot: ReleaseSnapshot) -> None:
     if snapshot.symbol.upper() != "SPY":
         raise ValueError("only SPY deployments are supported")
-    if snapshot.strategy_name != "sma_trend_v1":
+    if snapshot.strategy_name not in SUPPORTED_STRATEGIES:
         raise ValueError("unsupported strategy for paper deployment")
+    BuiltinStrategyRegistry().build(snapshot.strategy_name, snapshot.parameters)
 
 
 def derive_reconciliation_status(

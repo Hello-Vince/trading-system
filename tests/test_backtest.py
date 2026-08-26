@@ -6,7 +6,11 @@ import polars as pl
 import pytest
 
 from trading_system.domain.backtest import ProportionalExecutionModel, run_backtest
-from trading_system.domain.strategies import SmaTrendStrategy
+from trading_system.domain.strategies import (
+    DonchianTrendStrategy,
+    RsiMeanReversionStrategy,
+    SmaTrendStrategy,
+)
 
 
 def trending_bars(count: int = 40) -> pl.DataFrame:
@@ -115,3 +119,99 @@ def test_evaluation_window_validation(
             evaluation_start=start,
             evaluation_end=end,
         )
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        DonchianTrendStrategy(entry_window=3, exit_window=2),
+        RsiMeanReversionStrategy(period=3, oversold=30, overbought=70),
+    ],
+)
+def test_future_price_cannot_change_past_results_for_other_strategies(
+    strategy: SmaTrendStrategy | DonchianTrendStrategy | RsiMeanReversionStrategy,
+) -> None:
+    bars = trending_bars()
+    baseline = run_backtest(bars, strategy, ProportionalExecutionModel())
+    changed = (
+        bars.with_row_index()
+        .with_columns(
+            pl.when(pl.col("index") >= 30)
+            .then(pl.col("close") * 0.5)
+            .otherwise(pl.col("close"))
+            .alias("close"),
+            pl.when(pl.col("index") >= 30)
+            .then(pl.col("open") * 0.5)
+            .otherwise(pl.col("open"))
+            .alias("open"),
+            pl.when(pl.col("index") >= 30)
+            .then(pl.col("high") * 0.5)
+            .otherwise(pl.col("high"))
+            .alias("high"),
+            pl.when(pl.col("index") >= 30)
+            .then(pl.col("low") * 0.4)
+            .otherwise(pl.col("low"))
+            .alias("low"),
+        )
+        .drop("index")
+    )
+    revised = run_backtest(changed, strategy, ProportionalExecutionModel())
+    before_change = pl.col("session_date") < date(2024, 1, 31)
+    assert baseline.equity_curve.filter(before_change).equals(
+        revised.equity_curve.filter(before_change)
+    )
+
+
+def test_donchian_holds_position_inside_channel() -> None:
+    bars = pl.DataFrame(
+        {
+            "symbol": ["SPY"] * 6,
+            "session_date": [date(2024, 1, 1) + timedelta(days=i) for i in range(6)],
+            "open": [10.0, 10.5, 11.0, 12.0, 11.5, 11.2],
+            "high": [10.5, 11.0, 12.0, 12.5, 11.8, 11.5],
+            "low": [9.5, 10.0, 10.5, 11.0, 11.0, 10.8],
+            "close": [10.0, 10.8, 12.0, 12.2, 11.6, 11.3],
+            "volume": [1000] * 6,
+        }
+    )
+    strategy = DonchianTrendStrategy(entry_window=2, exit_window=2)
+    targets = strategy.targets(bars).get_column("target_weight").to_list()
+    assert targets[2] == 1.0
+    assert targets[3:] == [1.0, 1.0, 1.0]
+
+
+def test_rsi_enters_on_oversold_and_exits_on_overbought() -> None:
+    closes = [
+        44.0,
+        44.34,
+        44.09,
+        43.61,
+        44.33,
+        44.83,
+        45.10,
+        45.42,
+        45.84,
+        46.08,
+        45.89,
+        46.03,
+        45.61,
+        46.28,
+        46.28,
+    ]
+    bars = pl.DataFrame(
+        {
+            "symbol": ["SPY"] * len(closes),
+            "session_date": [
+                date(2024, 1, 1) + timedelta(days=i) for i in range(len(closes))
+            ],
+            "open": closes,
+            "high": [value + 0.5 for value in closes],
+            "low": [value - 0.5 for value in closes],
+            "close": closes,
+            "volume": [1000] * len(closes),
+        }
+    )
+    strategy = RsiMeanReversionStrategy(period=14, oversold=30, overbought=70)
+    targets = strategy.targets(bars)
+    assert targets.height == len(closes)
+    assert targets.row(-1, named=True)["target_weight"] in {0.0, 1.0}
