@@ -36,6 +36,7 @@ from trading_system.domain.paper_trading import (
     is_terminal_order_status,
     map_provider_order_status,
 )
+from trading_system.infrastructure.timed_broker import TimedBrokerGateway
 
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -222,6 +223,7 @@ class FakeBrokerGateway:
         failures: dict[str, BrokerUnavailableCode] | None = None,
         timeout_client_order_ids: frozenset[str] | None = None,
         fill_price: Decimal | None = None,
+        crash_on_call: dict[str, int] | None = None,
     ) -> None:
         self._account = account or _default_account()
         self._clock = clock or _default_clock()
@@ -239,6 +241,8 @@ class FakeBrokerGateway:
         self._failures = failures or {}
         self._timeout_client_order_ids = timeout_client_order_ids or frozenset()
         self._fill_price = fill_price or Decimal("450.00")
+        self._crash_on_call = crash_on_call or {}
+        self.call_counts: dict[str, int] = {}
         self.submit_call_count = 0
         self.cancel_call_count = 0
 
@@ -442,6 +446,10 @@ class FakeBrokerGateway:
             self._positions[spy_index] = position
 
     def _maybe_fail(self, operation: str) -> None:
+        self.call_counts[operation] = self.call_counts.get(operation, 0) + 1
+        crash_at = self._crash_on_call.get(operation)
+        if crash_at is not None and self.call_counts[operation] == crash_at:
+            raise RuntimeError("injected crash")
         code = self._failures.get(operation)
         if code is not None:
             raise BrokerUnavailable(code)
@@ -578,13 +586,15 @@ def calendar_window(clock: MarketClock) -> tuple[date, date]:
 
 def build_broker_gateway(settings: Settings) -> BrokerGateway:
     if settings.trading_mode == "disabled":
-        return DisabledBrokerGateway()
-    assert settings.alpaca_paper_api_key is not None
-    assert settings.alpaca_paper_secret_key is not None
-    return AlpacaPaperBroker(
-        api_key=settings.alpaca_paper_api_key.get_secret_value(),
-        secret_key=settings.alpaca_paper_secret_key.get_secret_value(),
-    )
+        inner: BrokerGateway = DisabledBrokerGateway()
+    else:
+        assert settings.alpaca_paper_api_key is not None
+        assert settings.alpaca_paper_secret_key is not None
+        inner = AlpacaPaperBroker(
+            api_key=settings.alpaca_paper_api_key.get_secret_value(),
+            secret_key=settings.alpaca_paper_secret_key.get_secret_value(),
+        )
+    return TimedBrokerGateway(inner)
 
 
 def _default_account() -> BrokerAccount:

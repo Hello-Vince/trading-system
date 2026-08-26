@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, cast
 
 import polars as pl
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_system import __version__
+from trading_system.application.observability import emit_operational_alert
 from trading_system.application.releases import snapshot_from_release
 from trading_system.application.repositories import request_digest
 from trading_system.application.risk import (
@@ -28,6 +30,7 @@ from trading_system.domain.broker import (
     PaperMarketOrderRequest,
 )
 from trading_system.domain.data import bars_from_bytes
+from trading_system.domain.observability import AlertSink
 from trading_system.domain.paper_trading import (
     BrokerOrderStatus,
     DecisionInputs,
@@ -55,8 +58,10 @@ from trading_system.infrastructure.models import (
     TradingDecision,
 )
 from trading_system.infrastructure.storage import S3ArtifactStore
+from trading_system.logging import bind_trading_context
 
 DECIMAL_ZERO = Decimal("0")
+logger = structlog.get_logger(__name__)
 
 
 async def find_idempotent_deployment(
@@ -392,6 +397,9 @@ async def _reconcile_deployment_orders(
     session: AsyncSession,
     gateway: BrokerGateway,
     deployment: PaperDeployment,
+    *,
+    as_of_session: date | None = None,
+    sinks: tuple[AlertSink, ...] | None = None,
 ) -> None:
     orders = cast(
         list[BrokerOrderRecord],
@@ -433,6 +441,34 @@ async def _reconcile_deployment_orders(
         broker_qty=broker_qty,
         has_unresolved_orders=has_unresolved,
     )
+    deployment.last_reconciled_at = datetime.now(UTC)
+    bind_trading_context(
+        deployment_id=deployment.id,
+        reconciliation_status=deployment.reconciliation_status,
+    )
+    logger.info(
+        "paper.reconcile.completed",
+        reconciliation_status=deployment.reconciliation_status,
+    )
+    session_day = as_of_session or datetime.now(UTC).date()
+    if deployment.reconciliation_status == "unresolved_order":
+        await emit_operational_alert(
+            session,
+            kind="failed_reconciliation",
+            deployment_id=deployment.id,
+            as_of_session=session_day,
+            detail={"reconciliation_status": deployment.reconciliation_status},
+            sinks=sinks,
+        )
+    elif deployment.reconciliation_status == "position_drift":
+        await emit_operational_alert(
+            session,
+            kind="position_drift",
+            deployment_id=deployment.id,
+            as_of_session=session_day,
+            detail={"reconciliation_status": deployment.reconciliation_status},
+            sinks=sinks,
+        )
 
 
 async def reconcile_paper_deployment(
@@ -593,6 +629,14 @@ async def submit_trading_decision(
         session.add(intent)
         await session.flush()
 
+    await session.commit()
+    bind_trading_context(
+        decision_id=decision.id,
+        intent_id=intent.id,
+        client_order_id=client_order_id,
+    )
+    logger.info("paper.session.stage", stage="intent_persisted")
+
     record = await session.scalar(
         select(BrokerOrderRecord).where(BrokerOrderRecord.intent_id == intent.id)
     )
@@ -603,6 +647,7 @@ async def submit_trading_decision(
         )
         if provider_order is None:
             intent.state = "unknown"
+            logger.info("paper.order.unknown", client_order_id=client_order_id)
             await _reconcile_deployment_orders(session, gateway, deployment)
             decision.outcome = "submitted"
             await session.flush()
@@ -639,8 +684,10 @@ async def submit_trading_decision(
             gateway.submit_paper_market_order, request
         )
         intent.state = "submitted"
+        logger.info("paper.order.submit", client_order_id=client_order_id)
     except BrokerUnavailable:
         intent.state = "unknown"
+        logger.info("paper.order.unknown", client_order_id=client_order_id)
         provider_order = await asyncio.to_thread(
             gateway.get_order_by_client_id, client_order_id
         )

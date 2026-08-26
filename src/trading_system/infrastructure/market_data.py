@@ -57,10 +57,20 @@ class AlpacaMarketDataProvider:
 
 
 class FakeMarketDataProvider:
-    def __init__(self, bars: pl.DataFrame) -> None:
+    def __init__(
+        self, bars: pl.DataFrame, *, crash_on_fetch_call: int | None = None
+    ) -> None:
         self._bars = normalize_bars(bars)
+        self._crash_on_fetch_call = crash_on_fetch_call
+        self.fetch_count = 0
 
     def fetch_daily_bars(self, request: MarketDataRequest) -> pl.DataFrame:
+        self.fetch_count += 1
+        if (
+            self._crash_on_fetch_call is not None
+            and self.fetch_count == self._crash_on_fetch_call
+        ):
+            raise RuntimeError("injected crash")
         frame = self._bars.filter(
             (pl.col("symbol").is_in([symbol.upper() for symbol in request.symbols]))
             & (pl.col("session_date") >= request.start_date)

@@ -150,6 +150,7 @@ def deployment_response(value: PaperDeployment) -> PaperDeploymentResponse:
             Literal["clean", "unresolved_order", "position_drift"],
             value.reconciliation_status,
         ),
+        last_reconciled_at=value.last_reconciled_at,
         created_at=value.created_at,
         updated_at=value.updated_at,
     )

@@ -635,6 +635,7 @@ class PaperDeploymentResponse(StrictModel):
     symbol: str
     expected_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
     reconciliation_status: Literal["clean", "unresolved_order", "position_drift"]
+    last_reconciled_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -723,3 +724,20 @@ class EmergencyFlattenConfirmRequest(StrictModel):
 class EmergencyFlattenConfirmResponse(StrictModel):
     preview: EmergencyFlattenPreviewResponse
     broker_order: BrokerOrderRecordResponse
+
+
+class OperationalAlertResponse(StrictModel):
+    id: uuid.UUID
+    kind: Literal[
+        "stale_data",
+        "broker_outage",
+        "failed_reconciliation",
+        "position_drift",
+        "kill_switch_engaged",
+    ]
+    severity: Literal["warning", "critical"]
+    deployment_id: uuid.UUID | None = None
+    as_of_session: date | None = None
+    fingerprint: str
+    detail: dict[str, Any]
+    created_at: datetime

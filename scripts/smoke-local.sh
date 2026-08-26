@@ -44,7 +44,14 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 curl --silent --show-error --fail "${api_url}/live" >/dev/null
-curl --silent --show-error --fail "${api_url}/ready" >/dev/null
+ready_body="$(curl --silent --show-error --fail "${api_url}/ready")"
+test "$(printf '%s' "${ready_body}" | json_field postgres)" = "ok"
+temporal_ready="$(printf '%s' "${ready_body}" | json_field temporal)"
+test "${temporal_ready}" = "ok" -o "${temporal_ready}" = "degraded"
+test "$(printf '%s' "${ready_body}" | json_field artifacts)" = "ok"
+ops_metrics_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  "${api_url}/api/v1/ops/metrics")"
+test "${ops_metrics_status}" = "401"
 
 login_payload="{\"email\":\"${owner_email}\",\"password\":\"${owner_password}\"}"
 if ! auth_response="$(curl --silent --fail \
