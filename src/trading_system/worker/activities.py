@@ -37,6 +37,7 @@ from trading_system.domain.experiments import (
     stitch_out_of_sample_equity,
 )
 from trading_system.domain.interfaces import MarketDataRequest
+from trading_system.domain.observability import sanitize_error_message
 from trading_system.domain.strategies import BuiltinStrategyRegistry
 from trading_system.infrastructure.database import Database
 from trading_system.infrastructure.market_data import AlpacaMarketDataProvider
@@ -1246,7 +1247,9 @@ async def mark_job_failed(input: JobFailureInput) -> None:
             state="failed",
             stage="failed",
             error_code="job_failed",
-            error_message=input.message[:1000],
+            error_message=sanitize_error_message(
+                input.message, get_settings().secret_values()
+            ),
         )
         if job.kind == "dataset":
             dataset_resource = await session.get(Dataset, job.resource_id)

@@ -25,6 +25,7 @@ x-app-environment: &app-environment
   ALPACA_PAPER_API_KEY: ${ALPACA_PAPER_API_KEY:-}
   ALPACA_PAPER_SECRET_KEY: ${ALPACA_PAPER_SECRET_KEY:-}
   SENTRY_DSN: ${SENTRY_DSN:-}
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
 
 services:
   postgres:
@@ -148,6 +149,11 @@ services:
     command: python -m trading_system.worker.run
     volumes:
       - ./src:/app/src:ro
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
       migrate:
         condition: service_completed_successfully

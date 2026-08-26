@@ -39,6 +39,7 @@ from trading_system.infrastructure.broker import (
     build_broker_gateway,
 )
 from trading_system.infrastructure.models import User
+from trading_system.infrastructure.timed_broker import TimedBrokerGateway
 
 
 @pytest.fixture(autouse=True)
@@ -105,12 +106,18 @@ def test_build_broker_gateway_disabled_does_not_construct_trading_client() -> No
     )
     with patch("trading_system.infrastructure.broker.TradingClient") as trading_client:
         gateway = build_broker_gateway(app_settings)
-        assert isinstance(gateway, DisabledBrokerGateway)
+        assert isinstance(gateway, TimedBrokerGateway)
+        assert isinstance(gateway.inner, DisabledBrokerGateway)
         trading_client.assert_not_called()
 
 
 def test_broker_adapters_do_not_expose_write_methods() -> None:
-    for adapter in (AlpacaPaperBroker, DisabledBrokerGateway, FakeBrokerGateway):
+    for adapter in (
+        AlpacaPaperBroker,
+        DisabledBrokerGateway,
+        FakeBrokerGateway,
+        TimedBrokerGateway,
+    ):
         public_methods = {
             name
             for name in dir(adapter)

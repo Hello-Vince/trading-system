@@ -128,3 +128,28 @@ def test_migration_downgrade_sql_drops_risk_engine_tables() -> None:
     assert "DROP TABLE risk_evaluations" in output
     assert "DROP TABLE kill_switch" in output
     assert "DROP TABLE risk_policies" in output
+
+
+def test_migration_upgrade_sql_contains_operational_readiness() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "upgrade", "head", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "operational_alerts" in output
+    assert "last_reconciled_at" in output
+    assert "uq_operational_alerts_fingerprint" in output
+
+
+def test_migration_downgrade_sql_drops_operational_readiness() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "downgrade", "0009:0008", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "DROP TABLE operational_alerts" in output
+    assert "DROP COLUMN last_reconciled_at" in output or (
+        "ALTER TABLE paper_deployments DROP COLUMN last_reconciled_at" in output
+    )

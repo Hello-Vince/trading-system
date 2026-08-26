@@ -36,7 +36,7 @@ from trading_system.worker.workflows import (
 
 async def run() -> None:
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.secret_values())
     logger = structlog.get_logger(__name__)
     client = await connect_temporal(settings)
     await ensure_paper_dispatch_schedule(client, settings)

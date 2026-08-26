@@ -66,3 +66,6 @@ class S3ArtifactStore:
                 return False
             raise
         return True
+
+    def ping(self) -> None:
+        self.client.head_bucket(Bucket=self.bucket)

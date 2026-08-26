@@ -7,12 +7,18 @@ from decimal import Decimal
 from typing import Any, Literal, cast
 
 import polars as pl
+import structlog
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_system import __version__
 from trading_system.application.artifacts import json_bytes
+from trading_system.application.observability import (
+    bind_alert_sinks,
+    build_alert_sinks,
+    emit_operational_alert,
+)
 from trading_system.application.paper_trading import (
     _load_bars_for_release,
     _load_release,
@@ -37,6 +43,7 @@ from trading_system.domain.broker import (
 )
 from trading_system.domain.data import bars_to_parquet
 from trading_system.domain.interfaces import MarketDataProvider
+from trading_system.domain.observability import NO_TRADE_ALERT_KINDS, AlertSink
 from trading_system.domain.paper_session import (
     MAX_OPEN_WAIT,
     NEW_YORK,
@@ -59,14 +66,17 @@ from trading_system.domain.risk import RiskEvaluationContext
 from trading_system.infrastructure.broker import calendar_window
 from trading_system.infrastructure.models import (
     Dataset,
+    OrderIntent,
     PaperDeployment,
     PaperDeploymentEvent,
     StrategyRelease,
     TradingDecision,
 )
 from trading_system.infrastructure.storage import S3ArtifactStore
+from trading_system.logging import bind_trading_context
 
 DeploymentAction = Literal["activate", "pause"]
+logger = structlog.get_logger(__name__)
 
 
 def decision_object_prefix(
@@ -331,6 +341,7 @@ async def _persist_no_trade_decision(
     delta_qty: Decimal = Decimal("0"),
     sizing_price: Decimal = Decimal("0"),
     combined_content_sha256: str | None = None,
+    sinks: tuple[AlertSink, ...] | None = None,
 ) -> TradingDecision:
     existing = await session.scalar(
         select(TradingDecision).where(
@@ -339,6 +350,16 @@ async def _persist_no_trade_decision(
         )
     )
     if existing is not None:
+        kind = NO_TRADE_ALERT_KINDS.get(reason)
+        if kind is not None:
+            await emit_operational_alert(
+                session,
+                kind=kind,
+                deployment_id=deployment.id,
+                as_of_session=as_of_session,
+                detail={"no_trade_reason": reason},
+                sinks=sinks,
+            )
         return existing
 
     prefix = decision_object_prefix(
@@ -401,6 +422,16 @@ async def _persist_no_trade_decision(
         "combined_content_sha256": combined_content_sha256,
     }
     await _write_decision_artifacts(store, prefix=prefix, manifest=manifest, bars=None)
+    kind = NO_TRADE_ALERT_KINDS.get(reason)
+    if kind is not None:
+        await emit_operational_alert(
+            session,
+            kind=kind,
+            deployment_id=deployment.id,
+            as_of_session=as_of_session,
+            detail={"no_trade_reason": reason},
+            sinks=sinks,
+        )
     return decision
 
 
@@ -415,10 +446,21 @@ async def run_daily_paper_session(
     trigger: DecisionTrigger,
     workflow_id: str,
     cancelled: bool = False,
+    alert_sinks: tuple[AlertSink, ...] | None = None,
 ) -> dict[str, Any]:
+    sinks = alert_sinks if alert_sinks is not None else build_alert_sinks(settings)
+    bind_alert_sinks(sinks)
+    bind_trading_context(deployment_id=deployment_id, workflow_id=workflow_id)
+    logger.info("paper.session.stage", stage="started")
     deployment = await _load_deployment_for_update(session, deployment_id)
     if deployment is None:
         raise LookupError("paper deployment not found")
+    bind_trading_context(
+        owner_id=deployment.owner_id,
+        deployment_id=deployment.id,
+        workflow_id=workflow_id,
+        trigger=trigger,
+    )
     release = await _load_release(session, deployment.release_id)
 
     if settings.trading_mode == "disabled":
@@ -456,6 +498,7 @@ async def run_daily_paper_session(
         await session.flush()
         return {"decision_id": str(decision.id), "outcome": decision.outcome}
 
+    logger.info("paper.session.stage", stage="reconcile")
     try:
         await _reconcile_deployment_orders(session, gateway, deployment)
     except ValueError:
@@ -499,6 +542,13 @@ async def run_daily_paper_session(
     execution_session = (
         resolution.execution_session or clock.timestamp.astimezone(NEW_YORK).date()
     )
+    bind_trading_context(
+        as_of_session=(
+            resolution.last_completed_session.isoformat()
+            if resolution.last_completed_session is not None
+            else execution_session.isoformat()
+        )
+    )
 
     if resolution.no_trade_reason is not None:
         as_of = resolution.last_completed_session or execution_session
@@ -531,6 +581,24 @@ async def run_daily_paper_session(
     if existing is not None and existing.outcome == "submitted":
         await session.flush()
         return {"decision_id": str(existing.id), "outcome": existing.outcome}
+    if existing is not None:
+        existing_intent = await session.scalar(
+            select(OrderIntent).where(OrderIntent.decision_id == existing.id)
+        )
+        if existing_intent is not None:
+            bind_trading_context(decision_id=existing.id, intent_id=existing_intent.id)
+            decision, _, _ = await submit_trading_decision(
+                session,
+                gateway,
+                settings,
+                owner_id=deployment.owner_id,
+                deployment_id=deployment.id,
+                decision_id=existing.id,
+                payload={},
+                idempotency_key=workflow_id,
+            )
+            await session.flush()
+            return {"decision_id": str(decision.id), "outcome": decision.outcome}
 
     release_bars = await _load_bars_for_release(session, store, release)
     dataset = await session.get(Dataset, release.dataset_id)
@@ -849,6 +917,9 @@ async def run_daily_paper_session(
         await session.flush()
         return {"decision_id": str(decision.id), "outcome": decision.outcome}
 
+    logger.info("paper.session.stage", stage="submit")
+    bind_trading_context(decision_id=decision.id)
+    await session.commit()
     # Submit order using existing idempotent path
     decision, _intent, _record = await submit_trading_decision(
         session,
