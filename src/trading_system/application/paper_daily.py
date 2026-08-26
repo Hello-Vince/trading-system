@@ -21,6 +21,12 @@ from trading_system.application.paper_trading import (
     submit_trading_decision,
 )
 from trading_system.application.repositories import request_digest
+from trading_system.application.risk import (
+    evaluate_and_persist,
+    get_kill_switch_state,
+    load_deployment_policy,
+    lock_kill_switch,
+)
 from trading_system.config import Settings
 from trading_system.domain.broker import (
     BrokerDisabled,
@@ -43,11 +49,13 @@ from trading_system.domain.paper_session import (
 from trading_system.domain.paper_trading import (
     DecisionInputs,
     NoTradeReason,
+    ReconciliationStatus,
     compute_decision_sizing,
     evaluate_pre_trade_gates,
     spy_position_qty,
 )
 from trading_system.domain.releases import assert_paper_deployable
+from trading_system.domain.risk import RiskEvaluationContext
 from trading_system.infrastructure.broker import calendar_window
 from trading_system.infrastructure.models import (
     Dataset,
@@ -171,6 +179,8 @@ async def activate_paper_deployment(
 ) -> PaperDeployment:
     if settings.trading_mode == "disabled":
         raise ValueError("trading is disabled")
+    if await get_kill_switch_state(session):
+        raise ValueError("kill switch is engaged")
     return await _transition_deployment(
         session,
         owner_id=owner_id,
@@ -691,6 +701,52 @@ async def run_daily_paper_session(
         await session.flush()
         return {"decision_id": str(decision.id), "outcome": decision.outcome}
 
+    kill_switch = await lock_kill_switch(session)
+    if kill_switch.engaged:
+        decision = await _persist_no_trade_decision(
+            session,
+            store,
+            deployment=deployment,
+            release=release,
+            execution_session=execution_session,
+            as_of_session=as_of_session,
+            trigger=trigger,
+            reason="kill_switch_engaged",
+            workflow_id=workflow_id,
+            resolution=resolution,
+            clock=clock,
+            calendar=calendar,
+            signal_long=signal_long,
+            observed_qty=observed_qty,
+            target_qty=sizing.target_qty,
+            delta_qty=sizing.delta_qty,
+            sizing_price=sizing_price,
+            combined_content_sha256=combined_hash,
+        )
+        await session.flush()
+        return {"decision_id": str(decision.id), "outcome": decision.outcome}
+
+    policy = await load_deployment_policy(session, deployment)
+    risk_context = RiskEvaluationContext(
+        symbol=deployment.symbol,
+        order_side=sizing.order_side,
+        order_qty=sizing.order_qty,
+        sizing_price=sizing_price,
+        observed_qty=observed_qty,
+        target_qty=sizing.target_qty,
+        account_equity=account.equity,
+        buying_power=account.buying_power,
+        reconciliation_status=cast(
+            ReconciliationStatus, deployment.reconciliation_status
+        ),
+        market_open=clock.is_open,
+        asset_tradable=asset.tradable,
+        as_of_session=as_of_session,
+        last_bar_session=as_of_session,
+        positions=positions,
+        broker_available=True,
+    )
+
     prefix = decision_object_prefix(
         owner_id=deployment.owner_id,
         deployment_id=deployment.id,
@@ -754,6 +810,33 @@ async def run_daily_paper_session(
         "target_qty": str(sizing.target_qty),
         "delta_qty": str(sizing.delta_qty),
     }
+
+    if decision.outcome != "no_trade" and sizing.order_qty is not None:
+        evaluation = await evaluate_and_persist(
+            session,
+            deployment=deployment,
+            policy=policy,
+            purpose="paper_submit",
+            context=risk_context,
+            kill_switch_engaged=False,
+            decision_id=decision.id,
+        )
+        manifest["risk_evaluation_id"] = str(evaluation.id)
+        manifest["risk_authorized"] = evaluation.authorized
+        if not evaluation.authorized:
+            decision.outcome = "no_trade"
+            decision.no_trade_reason = "risk_denied"
+            decision.block_reason = "risk_denied"
+            decision.order_side = None
+            decision.order_qty = None
+            manifest["outcome"] = decision.outcome
+            manifest["no_trade_reason"] = decision.no_trade_reason
+            await _write_decision_artifacts(
+                store, prefix=prefix, manifest=manifest, bars=combined_bars
+            )
+            await session.flush()
+            return {"decision_id": str(decision.id), "outcome": decision.outcome}
+
     await _write_decision_artifacts(
         store, prefix=prefix, manifest=manifest, bars=combined_bars
     )

@@ -23,6 +23,7 @@ from trading_system.api import (
     jobs,
     paper_deployments,
     releases,
+    risk,
 )
 from trading_system.config import get_settings
 from trading_system.infrastructure.broker import build_broker_gateway
@@ -114,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(releases.router, prefix="/api/v1")
     app.include_router(broker.router, prefix="/api/v1")
     app.include_router(paper_deployments.router, prefix="/api/v1")
+    app.include_router(risk.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])

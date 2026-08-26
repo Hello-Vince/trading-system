@@ -20,12 +20,15 @@ from trading_system.domain.broker import (
     MarketSession,
 )
 from trading_system.domain.data import bars_to_parquet
+from trading_system.domain.risk import DEFAULT_RISK_POLICY
 from trading_system.infrastructure.broker import FakeBrokerGateway
 from trading_system.infrastructure.market_data import FakeMarketDataProvider
 from trading_system.infrastructure.models import (
     Base,
     Dataset,
+    KillSwitch,
     PaperDeployment,
+    RiskPolicy,
     StrategyRelease,
     TradingDecision,
     User,
@@ -181,7 +184,23 @@ async def _seed_release(
         reconciliation_status="clean",
         request_hash="hash",
     )
-    session.add_all([owner, dataset, release, deployment])
+    kill_switch = KillSwitch(id=1, engaged=False)
+    session.add_all([owner, dataset, release, deployment, kill_switch])
+    await session.flush()
+    policy = RiskPolicy(
+        id=uuid.uuid4(),
+        owner_id=owner.id,
+        deployment_id=deployment.id,
+        version=1,
+        max_position_notional=DEFAULT_RISK_POLICY.max_position_notional,
+        max_order_notional=DEFAULT_RISK_POLICY.max_order_notional,
+        max_pct_account_equity=DEFAULT_RISK_POLICY.max_pct_account_equity,
+        max_daily_turnover=DEFAULT_RISK_POLICY.max_daily_turnover,
+        max_bar_age_sessions=DEFAULT_RISK_POLICY.max_bar_age_sessions,
+        request_hash="policy-hash",
+    )
+    deployment.risk_policy_id = policy.id
+    session.add(policy)
     await session.flush()
     return owner, deployment, dataset
 
@@ -486,3 +505,43 @@ async def test_run_daily_paper_session_trading_disabled(
     )
     assert decision is not None
     assert decision.no_trade_reason == "trading_disabled"
+
+
+@pytest.mark.asyncio
+async def test_run_daily_paper_session_kill_switch_engaged(
+    session: AsyncSession,
+) -> None:
+    _owner, deployment, _dataset = await _seed_release(session, state="active")
+    kill_switch = await session.get(KillSwitch, 1)
+    assert kill_switch is not None
+    kill_switch.engaged = True
+    await session.flush()
+    execution_day = date(2026, 1, 15)
+    store = _store_with_bars(_bars_frame())
+    gateway = _gateway(
+        execution_day=execution_day,
+        positions=(),
+        calendar_days=(date(2026, 1, 14), execution_day),
+    )
+    market_data = FakeMarketDataProvider(
+        _bars_frame().filter(pl.col("session_date") >= date(2026, 1, 15))
+    )
+    result = await run_daily_paper_session(
+        session,
+        store,
+        gateway,
+        market_data,
+        _settings(),
+        deployment_id=deployment.id,
+        trigger="manual",
+        workflow_id=f"paper-decision-{deployment.id}-2026-01-15",
+    )
+    assert result["outcome"] == "no_trade"
+    decision = await session.scalar(
+        select(TradingDecision).where(
+            TradingDecision.id == uuid.UUID(result["decision_id"])
+        )
+    )
+    assert decision is not None
+    assert decision.no_trade_reason == "kill_switch_engaged"
+    assert gateway.submit_call_count == 0

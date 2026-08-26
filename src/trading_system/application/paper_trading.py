@@ -13,6 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from trading_system import __version__
 from trading_system.application.releases import snapshot_from_release
 from trading_system.application.repositories import request_digest
+from trading_system.application.risk import (
+    create_default_risk_policy,
+    load_deployment_policy,
+    lock_kill_switch,
+    require_risk_authorization_for_submit,
+)
 from trading_system.config import Settings
 from trading_system.domain.broker import (
     BrokerDisabled,
@@ -26,6 +32,7 @@ from trading_system.domain.paper_trading import (
     BrokerOrderStatus,
     DecisionInputs,
     OrderSide,
+    ReconciliationStatus,
     apply_fill_to_expected_qty,
     build_client_order_id,
     compute_decision_sizing,
@@ -36,6 +43,7 @@ from trading_system.domain.paper_trading import (
     validate_release_snapshot,
 )
 from trading_system.domain.releases import assert_paper_deployable
+from trading_system.domain.risk import RiskEvaluationContext
 from trading_system.domain.strategies import BuiltinStrategyRegistry
 from trading_system.infrastructure.models import (
     BrokerOrderEvent,
@@ -208,6 +216,13 @@ async def create_paper_deployment(
         request_hash=digest,
     )
     session.add(deployment)
+    await session.flush()
+    policy = await create_default_risk_policy(
+        session,
+        owner_id=owner_id,
+        deployment_id=deployment.id,
+    )
+    deployment.risk_policy_id = policy.id
     await session.flush()
     return deployment, True
 
@@ -525,6 +540,36 @@ async def submit_trading_decision(
     observed_qty = spy_position_qty(positions)
     if observed_qty != _decimal(decision.observed_qty):
         raise ValueError("broker position changed since decision preview")
+
+    kill_switch = await lock_kill_switch(session)
+    policy = await load_deployment_policy(session, deployment)
+    risk_context = RiskEvaluationContext(
+        symbol=deployment.symbol,
+        order_side=cast(OrderSide, decision.order_side),
+        order_qty=_decimal(decision.order_qty),
+        sizing_price=_decimal(decision.sizing_price),
+        observed_qty=observed_qty,
+        target_qty=_decimal(decision.target_qty),
+        account_equity=account.equity,
+        buying_power=account.buying_power,
+        reconciliation_status=cast(
+            ReconciliationStatus, deployment.reconciliation_status
+        ),
+        market_open=clock.is_open,
+        asset_tradable=asset.tradable,
+        as_of_session=decision.as_of_session,
+        last_bar_session=decision.as_of_session,
+        positions=positions,
+        broker_available=True,
+    )
+    await require_risk_authorization_for_submit(
+        session,
+        deployment=deployment,
+        decision=decision,
+        policy=policy,
+        kill_switch=kill_switch,
+        context=risk_context,
+    )
 
     client_order_id = build_client_order_id(
         deployment_id=deployment.id,

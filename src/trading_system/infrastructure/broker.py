@@ -32,7 +32,10 @@ from trading_system.domain.broker import (
     MarketSession,
     PaperMarketOrderRequest,
 )
-from trading_system.domain.paper_trading import map_provider_order_status
+from trading_system.domain.paper_trading import (
+    is_terminal_order_status,
+    map_provider_order_status,
+)
 
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -202,6 +205,9 @@ class DisabledBrokerGateway:
     ) -> BrokerOrder:
         raise BrokerDisabled
 
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        raise BrokerDisabled
+
 
 class FakeBrokerGateway:
     def __init__(
@@ -234,6 +240,7 @@ class FakeBrokerGateway:
         self._timeout_client_order_ids = timeout_client_order_ids or frozenset()
         self._fill_price = fill_price or Decimal("450.00")
         self.submit_call_count = 0
+        self.cancel_call_count = 0
 
     def get_account(self) -> BrokerAccount:
         self._maybe_fail("get_account")
@@ -297,6 +304,18 @@ class FakeBrokerGateway:
         if request.client_order_id in self._timeout_client_order_ids:
             raise BrokerUnavailable("timeout")
         return self._fill_order(request.client_order_id)
+
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        self._maybe_fail("cancel_paper_order")
+        self.cancel_call_count += 1
+        for client_order_id, order in self._orders.items():
+            if order.id != broker_order_id:
+                continue
+            if is_terminal_order_status(map_provider_order_status(order.status)):
+                return
+            self.set_order_status(client_order_id, provider_status="canceled")
+            return
+        raise BrokerUnavailable("provider_error")
 
     def set_order_status(
         self,
@@ -532,6 +551,12 @@ class AlpacaPaperBroker:
                 self._execute(self._client.submit_order, order_request),
             )
             return _map_order(order)
+        except ValueError as exc:
+            raise BrokerUnavailable("malformed_response") from exc
+
+    def cancel_paper_order(self, broker_order_id: str) -> None:
+        try:
+            self._execute(self._client.cancel_order_by_id, broker_order_id)
         except ValueError as exc:
             raise BrokerUnavailable("malformed_response") from exc
 
