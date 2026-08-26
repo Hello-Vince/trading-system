@@ -91,6 +91,15 @@ unauthenticated_status="$(curl --silent --output /dev/null --write-out '%{http_c
   "${api_url}/api/v1/datasets")"
 test "${unauthenticated_status}" = "401"
 
+broker_status_response="$(curl --silent --show-error --fail \
+  -H "Authorization: Bearer ${access_token}" \
+  "${api_url}/api/v1/broker/status")"
+test "$(printf '%s' "${broker_status_response}" | json_field trading_mode)" = "disabled"
+test "$(printf '%s' "${broker_status_response}" | json_field availability)" = "disabled"
+unauthenticated_broker_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+  "${api_url}/api/v1/broker/status")"
+test "${unauthenticated_broker_status}" = "401"
+
 second_bootstrap_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
   -H 'Content-Type: application/json' \
   -H "X-Bootstrap-Token: ${bootstrap_token}" \

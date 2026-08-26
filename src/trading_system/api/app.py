@@ -14,8 +14,17 @@ from sqlalchemy import text
 from starlette.middleware.base import RequestResponseEndpoint
 
 from trading_system import __version__
-from trading_system.api import auth, backtests, datasets, experiments, jobs, releases
+from trading_system.api import (
+    auth,
+    backtests,
+    broker,
+    datasets,
+    experiments,
+    jobs,
+    releases,
+)
 from trading_system.config import get_settings
+from trading_system.infrastructure.broker import build_broker_gateway
 from trading_system.infrastructure.database import Database
 from trading_system.infrastructure.storage import S3ArtifactStore
 from trading_system.infrastructure.temporal import connect_temporal
@@ -41,6 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.database = database
     app.state.temporal_client = temporal
     app.state.artifact_store = store
+    app.state.broker_gateway = build_broker_gateway(settings)
     structlog.get_logger(__name__).info("api.started", environment=settings.environment)
     yield
     await database.close()
@@ -99,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(backtests.router, prefix="/api/v1")
     app.include_router(experiments.router, prefix="/api/v1")
     app.include_router(releases.router, prefix="/api/v1")
+    app.include_router(broker.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])

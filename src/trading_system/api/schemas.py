@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
@@ -324,3 +325,101 @@ class StrategyReleaseResponse(StrictModel):
 
 class StrategyReleaseDetailResponse(StrategyReleaseResponse):
     transitions: list[StrategyReleaseTransitionResponse] = Field(default_factory=list)
+
+
+class BrokerAccountResponse(StrictModel):
+    status: str
+    currency: str
+    cash: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    equity: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    buying_power: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    trading_blocked: bool
+    account_blocked: bool
+    shorting_enabled: bool
+    pattern_day_trader: bool | None
+    multiplier: str
+
+
+class MarketClockResponse(StrictModel):
+    timestamp: datetime
+    is_open: bool
+    next_open: datetime
+    next_close: datetime
+
+
+class MarketSessionResponse(StrictModel):
+    session_date: date
+    open: datetime
+    close: datetime
+
+
+class BrokerAssetResponse(StrictModel):
+    symbol: str
+    status: str
+    tradable: bool
+    fractionable: bool
+    shortable: bool
+    marginable: bool
+    asset_class: str
+    exchange: str
+
+
+class BrokerPositionResponse(StrictModel):
+    symbol: str
+    side: str
+    qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    avg_entry_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    current_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    market_value: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    unrealized_pl: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+
+
+class BrokerOrderResponse(StrictModel):
+    id: str
+    client_order_id: str | None
+    symbol: str
+    side: str
+    qty: Annotated[Decimal | None, Field(json_schema_extra={"type": "string"})] = None
+    filled_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    status: str
+    order_type: str
+    submitted_at: datetime | None
+    filled_at: datetime | None
+    filled_avg_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    limit_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    stop_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+
+
+class BrokerStatusResponse(StrictModel):
+    trading_mode: Literal["disabled", "paper"]
+    availability: Literal["disabled", "available", "unavailable"]
+    unavailable_code: (
+        Literal[
+            "authentication_failed",
+            "timeout",
+            "rate_limited",
+            "malformed_response",
+            "provider_error",
+        ]
+        | None
+    ) = None
+    account: BrokerAccountResponse | None = None
+    clock: MarketClockResponse | None = None
+    calendar: list[MarketSessionResponse] = Field(default_factory=list)
+    asset: BrokerAssetResponse | None = None
+    positions: list[BrokerPositionResponse] = Field(default_factory=list)
+    orders: list[BrokerOrderResponse] = Field(default_factory=list)

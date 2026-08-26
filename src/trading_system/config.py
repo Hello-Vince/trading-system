@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,7 +37,34 @@ class Settings(BaseSettings):
     cors_allowed_origins: list[str] = []
     alpaca_api_key: SecretStr | None = None
     alpaca_secret_key: SecretStr | None = None
+    trading_mode: Literal["disabled", "paper"] = "disabled"
+    alpaca_paper_api_key: SecretStr | None = None
+    alpaca_paper_secret_key: SecretStr | None = None
     sentry_dsn: str | None = None
+
+    @field_validator(
+        "alpaca_paper_api_key",
+        "alpaca_paper_secret_key",
+        mode="before",
+    )
+    @classmethod
+    def blank_secret_is_none(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if isinstance(value, SecretStr) and not value.get_secret_value().strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def validate_trading_mode(self) -> Settings:
+        if self.trading_mode != "paper":
+            return self
+        if self.alpaca_paper_api_key is None or self.alpaca_paper_secret_key is None:
+            raise ValueError(
+                "ALPACA_PAPER_API_KEY and ALPACA_PAPER_SECRET_KEY are required "
+                "when TRADING_MODE=paper"
+            )
+        return self
 
     @field_validator("jwt_secret")
     @classmethod
