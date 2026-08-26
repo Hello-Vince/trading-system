@@ -249,3 +249,83 @@ class ExperimentFoldCandidate(Base):
     )
     training_rank: Mapped[int | None] = mapped_column(Integer)
     selected: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class StrategyRelease(Base):
+    __tablename__ = "strategy_releases"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('draft', 'approved_for_paper', 'retired')",
+            name="ck_strategy_releases_state",
+        ),
+        CheckConstraint("symbol = 'SPY'", name="ck_strategy_releases_symbol"),
+        UniqueConstraint(
+            "owner_id",
+            "idempotency_key",
+            name="uq_strategy_release_idempotency",
+        ),
+        Index("ix_strategy_releases_owner_created", "owner_id", "created_at"),
+        Index("ix_strategy_releases_experiment_id", "experiment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    state: Mapped[str] = mapped_column(String(32), default="draft")
+    strategy_name: Mapped[str] = mapped_column(String(64))
+    strategy_version: Mapped[str] = mapped_column(String(16))
+    symbol: Mapped[str] = mapped_column(String(16))
+    parameters: Mapped[dict[str, Any]] = mapped_column(JSON)
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("datasets.id", ondelete="RESTRICT"), index=True
+    )
+    dataset_content_sha256: Mapped[str] = mapped_column(String(64))
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("experiments.id", ondelete="RESTRICT"), index=True
+    )
+    fold_number: Mapped[int] = mapped_column(Integer)
+    candidate_ordinal: Mapped[int] = mapped_column(Integer)
+    training_backtest_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("backtests.id", ondelete="RESTRICT")
+    )
+    execution: Mapped[dict[str, Any]] = mapped_column(JSON)
+    software_version: Mapped[str] = mapped_column(String(32))
+    object_prefix: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
+class StrategyReleaseEvent(Base):
+    __tablename__ = "strategy_release_events"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('create', 'approve_for_paper', 'retire')",
+            name="ck_strategy_release_events_action",
+        ),
+        UniqueConstraint(
+            "release_id",
+            "to_state",
+            name="uq_strategy_release_event_to_state",
+        ),
+        Index("ix_strategy_release_events_release_id", "release_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    release_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("strategy_releases.id", ondelete="CASCADE"), index=True
+    )
+    from_state: Mapped[str | None] = mapped_column(String(32))
+    to_state: Mapped[str] = mapped_column(String(32))
+    action: Mapped[str] = mapped_column(String(32))
+    actor_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    request_hash: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )

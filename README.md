@@ -405,6 +405,44 @@ combined out-of-sample metrics and per-fold winners; use
 > same historical span repeatedly is not fresh evidence. Walk-forward validation
 > improves research discipline but does not make a strategy deployable.
 
+## Create an immutable strategy release
+
+A strategy release is the controlled boundary between walk-forward research
+evidence and any future paper deployment. Creating a release requires an explicit
+choice of fold and candidate ordinal from a **ready walk-forward experiment**;
+the service never promotes the highest historical return automatically.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/strategy-releases \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: spy-sma-release-v1' \
+  -d '{
+    "experiment_id":"<walk-forward-experiment-id>",
+    "fold_number":1,
+    "candidate_ordinal":0
+  }'
+```
+
+Use the experiment detail response to read each fold candidate's `ordinal`. The
+release starts in `draft` state and snapshots strategy parameters, dataset
+content hash, execution assumptions, and software version. Approve it for paper
+only after reviewing the evidence:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/strategy-releases/<release-id>/approve-for-paper \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Idempotency-Key: spy-sma-release-approve-v1'
+```
+
+Retire a release when it should no longer be used. Retirement is irreversible.
+Download `manifest.json` from `/api/v1/strategy-releases/<release-id>/artifacts/manifest.json`
+to reproduce the research inputs that backed the release.
+
+> [!IMPORTANT]
+> Strategy releases do not connect to a broker or place orders. Paper trading and
+> automatic execution remain out of scope until later milestones.
+
 ## Stop or reset the local environment
 
 Stop the services while preserving PostgreSQL and MinIO data:

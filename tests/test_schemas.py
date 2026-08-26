@@ -9,6 +9,7 @@ from trading_system.api.schemas import (
     AlpacaDatasetRequest,
     BacktestRequest,
     ExperimentRequest,
+    StrategyReleaseRequest,
 )
 
 
@@ -184,3 +185,37 @@ def test_walk_forward_request_validation(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         ExperimentRequest.model_validate(payload)
+
+
+def test_strategy_release_request_requires_fold_and_ordinal() -> None:
+    request = StrategyReleaseRequest(
+        experiment_id="65a41406-dc6f-4910-8482-67f069614da6",
+        fold_number=1,
+        candidate_ordinal=0,
+    )
+    assert request.fold_number == 1
+    assert request.candidate_ordinal == 0
+    with pytest.raises(ValidationError):
+        StrategyReleaseRequest(
+            experiment_id="65a41406-dc6f-4910-8482-67f069614da6",
+            fold_number=0,
+            candidate_ordinal=0,
+        )
+    with pytest.raises(ValidationError):
+        StrategyReleaseRequest(
+            experiment_id="65a41406-dc6f-4910-8482-67f069614da6",
+            fold_number=1,
+            candidate_ordinal=-1,
+        )
+
+
+def test_strategy_release_request_rejects_extra_fields() -> None:
+    with pytest.raises(ValidationError):
+        StrategyReleaseRequest.model_validate(
+            {
+                "experiment_id": "65a41406-dc6f-4910-8482-67f069614da6",
+                "fold_number": 1,
+                "candidate_ordinal": 0,
+                "parameters": {"short_window": 20, "long_window": 50},
+            }
+        )
