@@ -423,3 +423,86 @@ class BrokerStatusResponse(StrictModel):
     asset: BrokerAssetResponse | None = None
     positions: list[BrokerPositionResponse] = Field(default_factory=list)
     orders: list[BrokerOrderResponse] = Field(default_factory=list)
+
+
+class PaperDeploymentCreateRequest(StrictModel):
+    release_id: uuid.UUID
+
+
+class PaperDeploymentSubmitRequest(StrictModel):
+    decision_id: uuid.UUID
+
+
+class TradingDecisionResponse(StrictModel):
+    id: uuid.UUID
+    deployment_id: uuid.UUID
+    as_of_session: date
+    dataset_content_sha256: str
+    signal_long: bool
+    observed_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    target_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    delta_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    sizing_price: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    order_side: Literal["buy", "sell"] | None = None
+    order_qty: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    outcome: Literal["previewed", "no_trade", "submitted", "blocked"]
+    block_reason: str | None = None
+    software_version: str
+    created_at: datetime
+
+
+class OrderIntentResponse(StrictModel):
+    id: uuid.UUID
+    decision_id: uuid.UUID
+    client_order_id: str
+    state: Literal["pending", "submitted", "unknown"]
+    side: Literal["buy", "sell"]
+    qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    created_at: datetime
+    updated_at: datetime
+
+
+class BrokerOrderRecordResponse(StrictModel):
+    id: uuid.UUID
+    intent_id: uuid.UUID
+    client_order_id: str
+    broker_order_id: str | None
+    status: Literal[
+        "submitted",
+        "partially_filled",
+        "filled",
+        "rejected",
+        "cancelled",
+        "unknown",
+    ]
+    filled_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    filled_avg_price: Annotated[
+        Decimal | None, Field(json_schema_extra={"type": "string"})
+    ] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaperDeploymentResponse(StrictModel):
+    id: uuid.UUID
+    release_id: uuid.UUID
+    state: Literal["paused"]
+    symbol: str
+    expected_qty: Annotated[Decimal, Field(json_schema_extra={"type": "string"})]
+    reconciliation_status: Literal["clean", "unresolved_order", "position_drift"]
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaperDeploymentDetailResponse(PaperDeploymentResponse):
+    latest_decision: TradingDecisionResponse | None = None
+    latest_order: BrokerOrderRecordResponse | None = None
+
+
+class PaperDeploymentSubmitResponse(StrictModel):
+    decision: TradingDecisionResponse
+    intent: OrderIntentResponse | None = None
+    broker_order: BrokerOrderRecordResponse | None = None
+    deployment: PaperDeploymentResponse

@@ -21,6 +21,7 @@ from trading_system.api import (
     datasets,
     experiments,
     jobs,
+    paper_deployments,
     releases,
 )
 from trading_system.config import get_settings
@@ -110,6 +111,7 @@ def create_app() -> FastAPI:
     app.include_router(experiments.router, prefix="/api/v1")
     app.include_router(releases.router, prefix="/api/v1")
     app.include_router(broker.router, prefix="/api/v1")
+    app.include_router(paper_deployments.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
     @app.get("/live", tags=["health"])

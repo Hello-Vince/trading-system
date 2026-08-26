@@ -108,6 +108,14 @@ class BrokerStatusSnapshot:
     orders: tuple[BrokerOrder, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class PaperMarketOrderRequest:
+    symbol: str
+    qty: Decimal
+    side: Literal["buy", "sell"]
+    client_order_id: str
+
+
 class BrokerGateway(Protocol):
     def get_account(self) -> BrokerAccount: ...
 
@@ -120,3 +128,9 @@ class BrokerGateway(Protocol):
     def list_positions(self) -> tuple[BrokerPosition, ...]: ...
 
     def list_orders(self) -> tuple[BrokerOrder, ...]: ...
+
+    def get_order_by_client_id(self, client_order_id: str) -> BrokerOrder | None: ...
+
+    def submit_paper_market_order(
+        self, request: PaperMarketOrderRequest
+    ) -> BrokerOrder: ...

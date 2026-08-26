@@ -47,3 +47,31 @@ def test_migration_downgrade_sql_drops_strategy_release_tables() -> None:
     )
     assert "DROP TABLE strategy_release_events" in output
     assert "DROP TABLE strategy_releases" in output
+
+
+def test_migration_upgrade_sql_contains_paper_trading_tables() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "upgrade", "head", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "paper_deployments" in output
+    assert "trading_decisions" in output
+    assert "order_intents" in output
+    assert "broker_orders" in output
+    assert "broker_order_events" in output
+
+
+def test_migration_downgrade_sql_drops_paper_trading_tables() -> None:
+    root = Path(__file__).resolve().parents[1]
+    output = subprocess.check_output(
+        ["uv", "run", "alembic", "downgrade", "0006:0005", "--sql"],
+        cwd=root,
+        text=True,
+    )
+    assert "DROP TABLE broker_order_events" in output
+    assert "DROP TABLE broker_orders" in output
+    assert "DROP TABLE order_intents" in output
+    assert "DROP TABLE trading_decisions" in output
+    assert "DROP TABLE paper_deployments" in output

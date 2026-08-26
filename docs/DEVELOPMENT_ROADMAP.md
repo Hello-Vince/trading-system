@@ -209,7 +209,7 @@ read operations and prove that no order-writing broker method is reachable.
 
 ## Milestone 3 — Manual paper order and reconciliation vertical slice
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 

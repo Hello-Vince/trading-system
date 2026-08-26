@@ -18,7 +18,12 @@ from trading_system.api.broker import router as broker_router
 from trading_system.api.dependencies import broker_gateway, current_user, settings
 from trading_system.application.broker import snapshot_broker_status
 from trading_system.config import Settings, get_settings
-from trading_system.domain.broker import BrokerGateway, BrokerUnavailable
+from trading_system.domain.broker import (
+    BrokerDisabled,
+    BrokerGateway,
+    BrokerUnavailable,
+    PaperMarketOrderRequest,
+)
 from trading_system.infrastructure.broker import (
     BROKER_WRITE_METHODS,
     AlpacaPaperBroker,
@@ -112,6 +117,35 @@ def test_broker_adapters_do_not_expose_write_methods() -> None:
             if not name.startswith("_") and callable(getattr(adapter, name))
         }
         assert public_methods.isdisjoint(BROKER_WRITE_METHODS)
+
+
+def test_fake_broker_get_order_by_client_id() -> None:
+    gateway = FakeBrokerGateway(orders=())
+    request = PaperMarketOrderRequest(
+        symbol="SPY",
+        qty=Decimal("1"),
+        side="buy",
+        client_order_id="lookup-test",
+    )
+    assert gateway.get_order_by_client_id("lookup-test") is None
+    gateway.submit_paper_market_order(request)
+    found = gateway.get_order_by_client_id("lookup-test")
+    assert found is not None
+    assert found.client_order_id == "lookup-test"
+
+
+def test_disabled_broker_write_methods_raise() -> None:
+    gateway = DisabledBrokerGateway()
+    request = PaperMarketOrderRequest(
+        symbol="SPY",
+        qty=Decimal("1"),
+        side="buy",
+        client_order_id="disabled",
+    )
+    with pytest.raises(BrokerDisabled):
+        gateway.submit_paper_market_order(request)
+    with pytest.raises(BrokerDisabled):
+        gateway.get_order_by_client_id("disabled")
 
 
 def test_fake_broker_returns_known_snapshot() -> None:

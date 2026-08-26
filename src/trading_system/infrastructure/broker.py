@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -9,9 +10,13 @@ from zoneinfo import ZoneInfo
 import requests
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import QueryOrderStatus
+from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
 from alpaca.trading.models import Asset, Calendar, Clock, Order, Position, TradeAccount
-from alpaca.trading.requests import GetCalendarRequest, GetOrdersRequest
+from alpaca.trading.requests import (
+    GetCalendarRequest,
+    GetOrdersRequest,
+    MarketOrderRequest,
+)
 
 from trading_system.config import Settings
 from trading_system.domain.broker import (
@@ -25,7 +30,9 @@ from trading_system.domain.broker import (
     BrokerUnavailableCode,
     MarketClock,
     MarketSession,
+    PaperMarketOrderRequest,
 )
+from trading_system.domain.paper_trading import map_provider_order_status
 
 NEW_YORK = ZoneInfo("America/New_York")
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -187,6 +194,14 @@ class DisabledBrokerGateway:
     def list_orders(self) -> tuple[BrokerOrder, ...]:
         raise BrokerDisabled
 
+    def get_order_by_client_id(self, client_order_id: str) -> BrokerOrder | None:
+        raise BrokerDisabled
+
+    def submit_paper_market_order(
+        self, request: PaperMarketOrderRequest
+    ) -> BrokerOrder:
+        raise BrokerDisabled
+
 
 class FakeBrokerGateway:
     def __init__(
@@ -199,14 +214,26 @@ class FakeBrokerGateway:
         positions: tuple[BrokerPosition, ...] | None = None,
         orders: tuple[BrokerOrder, ...] | None = None,
         failures: dict[str, BrokerUnavailableCode] | None = None,
+        timeout_client_order_ids: frozenset[str] | None = None,
+        fill_price: Decimal | None = None,
     ) -> None:
         self._account = account or _default_account()
         self._clock = clock or _default_clock()
         self._calendar = calendar or _default_calendar(self._clock)
         self._asset = asset or _default_asset()
-        self._positions = positions if positions is not None else _default_positions()
-        self._orders = orders if orders is not None else _default_orders()
+        self._positions = list(
+            positions if positions is not None else _default_positions()
+        )
+        initial_orders = orders if orders is not None else _default_orders()
+        self._orders = {
+            order.client_order_id: order
+            for order in initial_orders
+            if order.client_order_id is not None
+        }
         self._failures = failures or {}
+        self._timeout_client_order_ids = timeout_client_order_ids or frozenset()
+        self._fill_price = fill_price or Decimal("450.00")
+        self.submit_call_count = 0
 
     def get_account(self) -> BrokerAccount:
         self._maybe_fail("get_account")
@@ -232,11 +259,162 @@ class FakeBrokerGateway:
 
     def list_positions(self) -> tuple[BrokerPosition, ...]:
         self._maybe_fail("list_positions")
-        return self._positions
+        return tuple(self._positions)
 
     def list_orders(self) -> tuple[BrokerOrder, ...]:
         self._maybe_fail("list_orders")
-        return self._orders
+        return tuple(self._orders.values())
+
+    def get_order_by_client_id(self, client_order_id: str) -> BrokerOrder | None:
+        self._maybe_fail("get_order_by_client_id")
+        return self._orders.get(client_order_id)
+
+    def submit_paper_market_order(
+        self, request: PaperMarketOrderRequest
+    ) -> BrokerOrder:
+        self._maybe_fail("submit_paper_market_order")
+        self.submit_call_count += 1
+        if request.client_order_id in self._orders:
+            return self._orders[request.client_order_id]
+        order_id = str(uuid.uuid4())
+        now = datetime.now(UTC)
+        order = BrokerOrder(
+            id=order_id,
+            client_order_id=request.client_order_id,
+            symbol=request.symbol.upper(),
+            side=request.side,
+            qty=request.qty,
+            filled_qty=Decimal("0"),
+            status="new",
+            order_type="market",
+            submitted_at=now,
+            filled_at=None,
+            filled_avg_price=None,
+            limit_price=None,
+            stop_price=None,
+        )
+        self._orders[request.client_order_id] = order
+        if request.client_order_id in self._timeout_client_order_ids:
+            raise BrokerUnavailable("timeout")
+        return self._fill_order(request.client_order_id)
+
+    def set_order_status(
+        self,
+        client_order_id: str,
+        *,
+        provider_status: str,
+        filled_qty: Decimal | None = None,
+        filled_avg_price: Decimal | None = None,
+    ) -> BrokerOrder:
+        order = self._orders[client_order_id]
+        mapped = map_provider_order_status(provider_status)
+        updated = BrokerOrder(
+            id=order.id,
+            client_order_id=order.client_order_id,
+            symbol=order.symbol,
+            side=order.side,
+            qty=order.qty,
+            filled_qty=filled_qty if filled_qty is not None else order.filled_qty,
+            status=mapped,
+            order_type=order.order_type,
+            submitted_at=order.submitted_at,
+            filled_at=datetime.now(UTC) if mapped == "filled" else order.filled_at,
+            filled_avg_price=(
+                filled_avg_price
+                if filled_avg_price is not None
+                else order.filled_avg_price
+            ),
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+        )
+        self._orders[client_order_id] = updated
+        if mapped == "filled" and updated.qty is not None:
+            self._apply_fill(updated)
+        return updated
+
+    def set_positions(self, positions: tuple[BrokerPosition, ...]) -> None:
+        self._positions = list(positions)
+
+    def _fill_order(self, client_order_id: str) -> BrokerOrder:
+        order = self._orders[client_order_id]
+        filled = BrokerOrder(
+            id=order.id,
+            client_order_id=order.client_order_id,
+            symbol=order.symbol,
+            side=order.side,
+            qty=order.qty,
+            filled_qty=order.qty or Decimal("0"),
+            status="filled",
+            order_type=order.order_type,
+            submitted_at=order.submitted_at,
+            filled_at=datetime.now(UTC),
+            filled_avg_price=self._fill_price,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+        )
+        self._orders[client_order_id] = filled
+        self._apply_fill(filled)
+        return filled
+
+    def _apply_fill(self, order: BrokerOrder) -> None:
+        if order.qty is None or order.filled_qty <= 0:
+            return
+        spy_index = next(
+            (index for index, pos in enumerate(self._positions) if pos.symbol == "SPY"),
+            None,
+        )
+        current_qty = (
+            self._positions[spy_index].qty if spy_index is not None else Decimal("0")
+        )
+        if order.side == "buy":
+            new_qty = current_qty + order.filled_qty
+            if self._account.cash > 0 and order.filled_avg_price:
+                notional = order.filled_qty * order.filled_avg_price
+                self._account = BrokerAccount(
+                    status=self._account.status,
+                    currency=self._account.currency,
+                    cash=self._account.cash - notional,
+                    equity=self._account.equity,
+                    buying_power=self._account.buying_power,
+                    trading_blocked=self._account.trading_blocked,
+                    account_blocked=self._account.account_blocked,
+                    shorting_enabled=self._account.shorting_enabled,
+                    pattern_day_trader=self._account.pattern_day_trader,
+                    multiplier=self._account.multiplier,
+                )
+        else:
+            new_qty = current_qty - order.filled_qty
+            if order.filled_avg_price:
+                notional = order.filled_qty * order.filled_avg_price
+                self._account = BrokerAccount(
+                    status=self._account.status,
+                    currency=self._account.currency,
+                    cash=self._account.cash + notional,
+                    equity=self._account.equity,
+                    buying_power=self._account.buying_power,
+                    trading_blocked=self._account.trading_blocked,
+                    account_blocked=self._account.account_blocked,
+                    shorting_enabled=self._account.shorting_enabled,
+                    pattern_day_trader=self._account.pattern_day_trader,
+                    multiplier=self._account.multiplier,
+                )
+        if new_qty <= 0:
+            if spy_index is not None:
+                self._positions.pop(spy_index)
+            return
+        position = BrokerPosition(
+            symbol="SPY",
+            side="long",
+            qty=new_qty,
+            avg_entry_price=order.filled_avg_price,
+            current_price=self._fill_price,
+            market_value=new_qty * self._fill_price,
+            unrealized_pl=Decimal("0"),
+        )
+        if spy_index is None:
+            self._positions.append(position)
+        else:
+            self._positions[spy_index] = position
 
     def _maybe_fail(self, operation: str) -> None:
         code = self._failures.get(operation)
@@ -311,6 +489,43 @@ class AlpacaPaperBroker:
                 self._execute(self._client.get_orders, request),
             )
             return tuple(_map_order(order) for order in orders)
+        except ValueError as exc:
+            raise BrokerUnavailable("malformed_response") from exc
+
+    def get_order_by_client_id(self, client_order_id: str) -> BrokerOrder | None:
+        try:
+            order = cast(
+                Order,
+                self._client.get_order_by_client_id(client_order_id),
+            )
+            return _map_order(order)
+        except APIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise BrokerUnavailable(_classify_request_error(exc)) from exc
+        except ValueError as exc:
+            raise BrokerUnavailable("malformed_response") from exc
+        except Exception as exc:
+            raise BrokerUnavailable(_classify_request_error(exc)) from exc
+
+    def submit_paper_market_order(
+        self, request: PaperMarketOrderRequest
+    ) -> BrokerOrder:
+        side = OrderSide.BUY if request.side == "buy" else OrderSide.SELL
+        order_request = MarketOrderRequest(
+            symbol=request.symbol.upper(),
+            qty=float(request.qty),
+            side=side,
+            time_in_force=TimeInForce.DAY,
+            extended_hours=False,
+            client_order_id=request.client_order_id,
+        )
+        try:
+            order = cast(
+                Order,
+                self._execute(self._client.submit_order, order_request),
+            )
+            return _map_order(order)
         except ValueError as exc:
             raise BrokerUnavailable("malformed_response") from exc
 
