@@ -162,7 +162,7 @@ broker client, deployment scheduler, order model, or live-trading setting.
 
 ## Milestone 2 — Read-only Alpaca paper adapter
 
-Status: **Not started**
+Status: **Complete**
 
 ### Objective
 

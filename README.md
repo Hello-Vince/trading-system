@@ -6,8 +6,10 @@ runs backtests as durable background jobs, and exposes results through an
 authenticated REST API.
 
 > [!IMPORTANT]
-> This is research and backtesting software. It does not connect to a broker,
-> place live or paper orders, manage a portfolio, or provide investment advice.
+> This is research and backtesting software. It does not place live or paper
+> orders, manage a portfolio, or provide investment advice. Broker connectivity
+> stays disabled by default; when enabled in paper mode, the API exposes read-only
+> account status and never submits orders.
 
 ## What the backend does
 
@@ -114,6 +116,20 @@ ALPACA_SECRET_KEY=your-secret-key
 
 Alpaca credentials are not required when importing your own CSV or Parquet data.
 Do not commit `.env` or real credentials.
+
+Paper broker status is disabled by default. To enable read-only paper account
+snapshots, set dedicated paper-trading credentials separately from the market-data
+keys:
+
+```dotenv
+TRADING_MODE=paper
+ALPACA_PAPER_API_KEY=your-paper-api-key
+ALPACA_PAPER_SECRET_KEY=your-paper-secret-key
+```
+
+With `TRADING_MODE=disabled`, no trading client is constructed. The broker status
+endpoint still reports the disabled state. Order submission remains unavailable in
+this milestone.
 
 ### 3. Build and start the backend
 
@@ -440,8 +456,10 @@ Download `manifest.json` from `/api/v1/strategy-releases/<release-id>/artifacts/
 to reproduce the research inputs that backed the release.
 
 > [!IMPORTANT]
-> Strategy releases do not connect to a broker or place orders. Paper trading and
-> automatic execution remain out of scope until later milestones.
+> Strategy releases do not place orders. Paper trading and automatic execution
+> remain out of scope until later milestones. When `TRADING_MODE=paper` is
+> configured with dedicated paper credentials, `GET /api/v1/broker/status`
+> returns a read-only snapshot of the paper account without submitting orders.
 
 ## Stop or reset the local environment
 
@@ -512,8 +530,9 @@ run `./scripts/smoke-alpaca.sh` for the opt-in provider-to-artifact smoke test.
   session while using earlier sessions only for indicator warmup.
 - Experiments rank candidates without declaring a strategy deployable or suitable
   for live trading.
-- Live trading, paper trading, brokerage connectivity, scheduling, intraday data,
-  portfolio management, and HFT are outside the current scope.
+- Live trading, paper order submission, automatic scheduling, intraday data,
+  portfolio management, and HFT are outside the current scope. Read-only paper
+  broker status is available when explicitly enabled.
 
 ## Deployment boundary
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
 
 from trading_system.config import Settings
+from trading_system.domain.broker import BrokerGateway
 from trading_system.infrastructure.database import Database
 from trading_system.infrastructure.models import User
 from trading_system.infrastructure.security import InvalidToken, decode_access_token
@@ -29,6 +30,10 @@ def database(request: Request) -> Database:
 
 def artifact_store(request: Request) -> S3ArtifactStore:
     return cast(S3ArtifactStore, request.app.state.artifact_store)
+
+
+def broker_gateway(request: Request) -> BrokerGateway:
+    return cast(BrokerGateway, request.app.state.broker_gateway)
 
 
 def temporal_client(request: Request) -> Client:
@@ -65,5 +70,6 @@ async def current_user(
 SessionDep = Annotated[AsyncSession, Depends(session)]
 SettingsDep = Annotated[Settings, Depends(settings)]
 StoreDep = Annotated[S3ArtifactStore, Depends(artifact_store)]
+BrokerDep = Annotated[BrokerGateway, Depends(broker_gateway)]
 TemporalDep = Annotated[Client, Depends(temporal_client)]
 CurrentUser = Annotated[User, Depends(current_user)]
