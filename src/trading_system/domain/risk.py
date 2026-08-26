@@ -213,7 +213,9 @@ def evaluate_risk(
         elif context.account_equity <= 0:
             rules.append(_fail("max_daily_turnover", "account equity is zero"))
         else:
-            turnover = (order_notional / context.account_equity).quantize(Decimal("0.0001"))
+            turnover = (order_notional / context.account_equity).quantize(
+                Decimal("0.0001")
+            )
             if turnover > policy.max_daily_turnover:
                 rules.append(
                     _fail(
